@@ -3,7 +3,9 @@
 
 // OMP_NUM_THREADS=32 time ./a.out < in/0000.txt > out.txt
 #include <bits/stdc++.h>
+#ifdef _OPENMP
 #include <omp.h>
+#endif
 #include "titan_cpplib/ahc/timer.cpp"
 #include "titan_cpplib/alg/random.cpp"
 using namespace std;
@@ -14,8 +16,8 @@ namespace sa {
 // LOG_TABLE[i] = log((i + 0.5) / LOG_TABLE_SIZE)
 // 乱数から受理の閾値を求めるために使用する
 const int LOG_TABLE_SIZE = 4096;
-double LOG_TABLE[LOG_TABLE_SIZE];
-static bool is_log_initialized = [] {
+inline double LOG_TABLE[LOG_TABLE_SIZE];
+inline bool is_log_initialized = [] {
     for (int i = 0; i < LOG_TABLE_SIZE; ++i) {
         LOG_TABLE[i] = log((double)(i + 0.5) / LOG_TABLE_SIZE);
     }
@@ -335,9 +337,13 @@ typename State::Result replica_run(
     vector<typename State::ScoreType> scores(NUM_REPLICAS);
     vector<int64_t> iter(NUM_REPLICAS, 0);
 
+#ifdef _OPENMP
     #pragma omp parallel
+#endif
     {
+#ifdef _OPENMP
         #pragma omp for schedule(static)
+#endif
         for (int i = 0; i < NUM_REPLICAS; ++i) {
             states[i].init(state_seeds[i]);
             rep_idx[i] = i;
@@ -345,7 +351,11 @@ typename State::Result replica_run(
         }
     }
 
+#ifdef _OPENMP
     int max_threads = omp_get_max_threads();
+#else
+    constexpr int max_threads = 1;
+#endif
     int type_cnt = max(1, states[0].changed.TYPE_CNT);
     vector<vector<int64_t>> accept(max_threads, vector<int64_t>(type_cnt, 0));
     vector<vector<int64_t>> accept_worse(max_threads, vector<int64_t>(type_cnt, 0));
@@ -394,10 +404,18 @@ typename State::Result replica_run(
     while (now_time < TIME_LIMIT) {
         double block_start_time = now_time;
 
+#ifdef _OPENMP
         #pragma omp parallel
+#endif
         {
+#ifdef _OPENMP
             int tid = omp_get_thread_num();
+#else
+            constexpr int tid = 0;
+#endif
+#ifdef _OPENMP
             #pragma omp for schedule(static)
+#endif
             for (int i = 0; i < NUM_REPLICAS; ++i) {
                 int r = rep_idx[i];
                 double now_temp = temps[i];
@@ -447,7 +465,9 @@ typename State::Result replica_run(
 
         if (record) {
             if (score_log.is_open()) {
+#ifdef _OPENMP
                 #pragma omp parallel for schedule(static)
+#endif
                 for (int i = 0; i < NUM_REPLICAS; ++i) {
                     record_scores[i] = states[rep_idx[i]].get_true_score();
                 }
@@ -527,7 +547,9 @@ typename State::Result replica_run(
         cerr << "Avg time/swap    : " << (swap_cnt > 0 ? now_time / swap_cnt : 0.0) << " ms" << endl;
         cerr << "Best Score       : " << best_result.true_score << " (" << best_result.score << ")" << endl;
         cerr << "--- Final Scores by Temp ---" << endl;
+#ifdef _OPENMP
         #pragma omp parallel for schedule(static)
+#endif
         for (int i = 0; i < NUM_REPLICAS; ++i) {
             record_scores[i] = states[rep_idx[i]].get_true_score();
         }

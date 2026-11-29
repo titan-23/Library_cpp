@@ -171,9 +171,9 @@ public:
         for (const int &x: w) sum += x;
         assert(sum > 0);
         vector<double> x(w.size());
-        for (int i = 0; i < x.size(); ++i) {
+        for (size_t i = 0; i < x.size(); ++i) {
             x[i] = (double)w[i] / sum;
-            if (i-1 >= 0) x[i] += x[i-1];
+            if (i > 0) x[i] += x[i-1];
         }
         if (!x.empty()) x.back() = 1.0;
         return choice(a, x);

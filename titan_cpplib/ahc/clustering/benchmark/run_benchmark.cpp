@@ -20,7 +20,8 @@
 #include "titan_cpplib/ahc/clustering/benchmark/clustering_benchmark.cpp"
 #include "titan_cpplib/ahc/clustering/clustering_sa.cpp"
 #include "titan_cpplib/ahc/clustering/emeans.cpp"
-#include "titan_cpplib/ahc/clustering/kmeans_balanced.cpp"
+#include "titan_cpplib/ahc/clustering/clustering_search.cpp"
+#include "titan_cpplib/ahc/clustering/clustering_flow_refine.cpp"
 #include "titan_cpplib/ahc/clustering/kmeans_hamerly.cpp"
 using namespace std;
 using namespace titan23;
@@ -48,7 +49,7 @@ struct Solution {
     int64_t trials = 1;
     bool converged = false;
     double flow_cost_scale = numeric_limits<double>::quiet_NaN();
-    ClusteringSaStatistics statistics;
+    ClusteringSaStatistics statistics{};
     double initial_cost = numeric_limits<double>::quiet_NaN();
 };
 
@@ -88,7 +89,7 @@ struct BenchmarkRow {
     int64_t trials = 0;
     int converged = 0;
     uint64_t label_hash = 0;
-    ClusteringSaStatistics statistics;
+    ClusteringSaStatistics statistics{};
 };
 
 double elapsed_ms(Clock::time_point start) {
@@ -107,12 +108,6 @@ double squared_distance(const Point& a, const Point& b) {
 struct SquaredDistance {
     double operator()(const Point& a, const Point& b) const {
         return squared_distance(a, b);
-    }
-};
-
-struct EuclideanDistance {
-    double operator()(const Point& a, const Point& b) const {
-        return sqrt(squared_distance(a, b));
     }
 };
 
@@ -170,6 +165,7 @@ uint64_t hash_labels(const vector<int>& labels) {
     return hash;
 }
 
+// 既存の比較条件を保つため、sa と hamerly_repaired では従来の初期所属を使用する。
 vector<int> target_cluster_sizes(const ClusteringBenchmarkCase& problem, const vector<int>& labels) {
     vector<int> current = clustering_benchmark_cluster_sizes(labels, problem.cluster_count);
     if ((int)current.size() != problem.cluster_count) throw invalid_argument("benchmark: labels contain an invalid cluster number");
@@ -254,24 +250,24 @@ vector<int> repair_labels_to_ranges(const ClusteringBenchmarkCase& problem, cons
     return repaired;
 }
 
-enum class KMeansKind {
-    lloyd,
-    hamerly,
-    emeans
-};
+enum class KMeansKind { lloyd, hamerly, emeans, emeans_greedy };
 
-Solution run_kmeans(const ClusteringBenchmarkCase& problem, uint32_t seed, int max_iterations, KMeansKind kind) {
+Solution run_kmeans(const ClusteringBenchmarkCase& problem, uint32_t seed, int max_iterations, KMeansKind kind,
+                    EMeansWorkspace* workspace = nullptr) {
     auto solution = [](auto result) {
         return Solution{move(result.labels), result.total_cost, result.iterations, 1, result.converged};
     };
-    if (kind == KMeansKind::emeans) {
+    if (kind == KMeansKind::emeans || kind == KMeansKind::emeans_greedy) {
         EMeansOptions options;
+        options.seeding_trials = kind == KMeansKind::emeans_greedy ? 4 : 1;
         options.polish_iterations = max_iterations;
         options.seed = seed;
+        if (workspace)
+            return solution(workspace->fit(problem.points, problem.cluster_count, options));
         return solution(emeans(problem.points, problem.cluster_count, options));
     }
     KMeansOptions options{max_iterations, seed};
-    if (kind == KMeansKind::hamerly) return solution(kmeans_hamerly(problem.points, problem.cluster_count, SquaredDistance{}, EuclideanDistance{}, MeanCenter{}, options));
+    if (kind == KMeansKind::hamerly) return solution(kmeans_euclidean(problem.points, problem.cluster_count, options));
     return solution(kmeans(problem.points, problem.cluster_count, SquaredDistance{}, MeanCenter{}, options));
 }
 
@@ -337,7 +333,7 @@ ClusteringSaOptions sa_options_for_method(const string& method) {
 // 所属が個数の範囲に違反する場合は、簡単な貪欲法で範囲を満たすように補正する
 Solution run_hamerly_repaired(const ClusteringBenchmarkCase& problem, uint32_t seed, int max_iterations) {
     KMeansOptions options{max_iterations, seed};
-    auto result = kmeans_hamerly(problem.points, problem.cluster_count, SquaredDistance{}, EuclideanDistance{}, MeanCenter{}, options);
+    auto result = kmeans_euclidean(problem.points, problem.cluster_count, options);
     Solution solution;
     solution.labels = repair_labels_to_ranges(problem, result.labels, result.centers);
     solution.reported_cost = clustering_benchmark_cost(problem, solution.labels);
@@ -470,23 +466,35 @@ void write_row(ostream& output, const BenchmarkRow& row) {
 }
 
 set<string> default_methods() {
-    return {
-        "kmeans",
-        "hamerly",
-        "hamerly_repeated",
-        "emeans",
-        "emeans_repeated",
-        "hamerly_repaired",
-        "balanced",
-        "balanced_repeated",
-        "sa",
-        "sa_balanced",
-        "sa_no_relocate",
-        "sa_no_swap",
-        "sa_no_cycle",
-        "sa_no_rebuild",
-        "sa_no_rebuild_three"
-    };
+    return {"kmeans",
+            "hamerly",
+            "hamerly_repeated",
+            "emeans",
+            "emeans_repeated",
+            "emeans_workspace_repeated",
+            "emeans_greedy",
+            "emeans_greedy_repeated",
+            "emeans_hierarchical",
+            "emeans_hartigan",
+            "emeans_hartigan_batches",
+            "emeans_distance_revival",
+            "emeans_count_revival",
+            "emeans_no_revival",
+            "clustering_search",
+            "bisection",
+            "clustering_sparse",
+            "clustering_sparse_exact",
+            "clustering_dense",
+            "hamerly_repaired",
+            "balanced",
+            "balanced_repeated",
+            "sa",
+            "sa_balanced",
+            "sa_no_relocate",
+            "sa_no_swap",
+            "sa_no_cycle",
+            "sa_no_rebuild",
+            "sa_no_rebuild_three"};
 }
 
 set<string> parse_methods(const string& value) {
@@ -566,8 +574,9 @@ void run_method(ostream& output, const BenchmarkOptions& options, const string& 
     BenchmarkRow row = make_base_row(case_path, problem, method, run, seed, options);
     bool constrained = clustering_benchmark_has_size_constraints(problem);
     bool balanced_allowed = (long long)problem.points.size() * problem.cluster_count <= options.balanced_edge_limit;
-    bool needs_balanced = method == "balanced" || method == "balanced_repeated" || method == "sa_balanced";
-    bool unconstrained_only = method == "kmeans" || method == "hamerly" || method == "hamerly_repeated" || method == "emeans" || method == "emeans_repeated";
+    bool refine_flow = method == "clustering_sparse" || method == "clustering_sparse_exact" || method == "clustering_dense";
+    bool needs_balanced = refine_flow || method == "balanced" || method == "balanced_repeated" || method == "sa_balanced";
+    bool unconstrained_only = method == "bisection" || method == "kmeans" || method == "hamerly" || method == "hamerly_repeated" || method == "emeans" || method.starts_with("emeans_");
     if (unconstrained_only && constrained) {
         row.status = "skipped";
         row.message = "method does not enforce cluster size constraints";
@@ -603,17 +612,65 @@ void run_method(ostream& output, const BenchmarkOptions& options, const string& 
         auto repeated_kmeans = [&](KMeansKind kind) {
             return repeated([&](uint32_t current_seed) { return run_kmeans(problem, current_seed, options.max_iterations, kind); });
         };
-        if (method == "kmeans" || method == "hamerly" || method == "emeans") {
+        if (method == "kmeans" || method == "hamerly" || method == "emeans" || method == "emeans_greedy") {
             row.limit_kind = "completion";
-            KMeansKind kind = method == "kmeans" ? KMeansKind::lloyd : method == "hamerly" ? KMeansKind::hamerly : KMeansKind::emeans;
+            KMeansKind kind = method == "kmeans"          ? KMeansKind::lloyd
+                              : method == "hamerly"       ? KMeansKind::hamerly
+                              : method == "emeans_greedy" ? KMeansKind::emeans_greedy
+                                                          : KMeansKind::emeans;
             solution = run_kmeans(problem, seed, options.max_iterations, kind);
+        } else if (method == "bisection") {
+            row.limit_kind = "completion";
+            auto result = clustering_bisection(problem.points, problem.cluster_count, seed);
+            solution.labels = move(result.labels);
+            solution.reported_cost = result.total_cost;
+            solution.iterations = result.iterations;
+        } else if (method == "clustering_search") {
+            row.limit_kind = "total_time";
+            row.time_limit_ms = options.time_limit_ms;
+            auto result = clustering_search(problem.points, size_ranges(problem), options.time_limit_ms, seed);
+            solution.labels = move(result.labels);
+            solution.reported_cost = result.total_cost;
+        } else if (method == "emeans_hierarchical" || method == "emeans_hartigan" ||
+                   method == "emeans_hartigan_batches" || method.ends_with("_revival")) {
+            solution = repeated([&](uint32_t trial_seed) {
+                EMeansOptions config;
+                config.seed = trial_seed;
+                config.polish_iterations = options.max_iterations;
+                config.hierarchical_init = method == "emeans_hierarchical";
+                config.hartigan_passes = method == "emeans_hartigan" ? 3 : 0;
+                config.hartigan_batches = method == "emeans_hartigan_batches";
+                config.distance_aware_revival = method == "emeans_distance_revival";
+                if (method.ends_with("_revival")) config.revival_threshold = method == "emeans_no_revival" ? 0 : 0.1;
+                auto result = emeans(problem.points, problem.cluster_count, config);
+                return Solution{move(result.labels), result.total_cost, result.iterations, 1, result.converged};
+            });
+        } else if (method == "emeans_workspace_repeated") {
+            EMeansWorkspace workspace;
+            solution = repeated([&](uint32_t trial_seed) {
+                return run_kmeans(problem, trial_seed, options.max_iterations, KMeansKind::emeans, &workspace);
+            });
         } else if (method == "hamerly_repeated") {
             solution = repeated_kmeans(KMeansKind::hamerly);
-        } else if (method == "emeans_repeated") {
-            solution = repeated_kmeans(KMeansKind::emeans);
+        } else if (method == "emeans_repeated" || method == "emeans_greedy_repeated") {
+            solution =
+                repeated_kmeans(method == "emeans_greedy_repeated" ? KMeansKind::emeans_greedy : KMeansKind::emeans);
         } else if (method == "hamerly_repaired") {
             row.limit_kind = "completion";
             solution = run_hamerly_repaired(problem, seed, options.max_iterations);
+        } else if (refine_flow) {
+            row.limit_kind = "completion";
+            auto ranges = size_ranges(problem);
+            auto initial = clustering_search(problem.points, ranges, 0, seed);
+            double scale = choose_flow_cost_scale(problem);
+            auto flow_cost = [scale](const Point& x, const Point& y) {
+                return llround((long double)squared_distance(x, y) * scale);
+            };
+            auto result = clustering_flow_refine(problem.points, initial.labels, ranges, flow_cost,
+                method == "clustering_dense" ? problem.cluster_count : 4, options.max_iterations, method == "clustering_sparse_exact");
+            solution = {move(result.labels), result.total_cost, result.iterations, 1, result.converged};
+            solution.flow_cost_scale = scale;
+            solution.initial_cost = initial.total_cost;
         } else if (method == "balanced") {
             row.limit_kind = "completion";
             solution = run_balanced(problem, seed, options.max_iterations, choose_flow_cost_scale(problem));

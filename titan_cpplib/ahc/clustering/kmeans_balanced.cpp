@@ -1,6 +1,6 @@
 /// https://github.com/titan-23/Library_cpp/blob/main/titan_cpplib/ahc/clustering/kmeans_balanced.cpp
 #pragma once
-#include <atcoder/mincostflow>
+#include "titan_cpplib/ahc/clustering/dynamic_clustering_assignment.cpp"
 #include <cstdint>
 #include <limits>
 #include <span>
@@ -29,7 +29,8 @@ inline void check_size_ranges(size_t point_count, size_t cluster_count, const ve
     if (point_count <= 0) throw invalid_argument("kmeans_balanced: points must not be empty");
     if (cluster_count <= 0) throw invalid_argument("kmeans_balanced: at least one cluster is required");
     if (ranges.size() != cluster_count) throw invalid_argument("kmeans_balanced: ranges.size() must equal the number of centers");
-    if ((__int128)point_count + cluster_count + 3 > numeric_limits<int>::max()) throw invalid_argument("kmeans_balanced: n+k+3 must fit in int");
+    if (point_count > (size_t)numeric_limits<int>::max() || cluster_count > (size_t)numeric_limits<int>::max())
+        throw invalid_argument("kmeans_balanced: n and k must fit in int");
     if (max_iterations <= 0) throw invalid_argument("kmeans_balanced: max_iterations must be positive");
     long long lower_sum = 0, upper_sum = 0;
     for (auto [lower, upper] : ranges) {
@@ -55,62 +56,56 @@ long long evaluate_flow_cost(const Point& point, const Center& center, FlowCostF
 }
 
 template <class Point, class Center, class FlowCostFn>
-long long calculate_total_flow_cost(const vector<Point>& points, const vector<int>& labels, const vector<Center>& centers, FlowCostFn& flow_cost) {
+long long nonnegative_flow_cost(const Point& point, const Center& center, FlowCostFn& flow_cost) {
+    long long value = evaluate_flow_cost(point, center, flow_cost);
+    if (value < 0)
+        throw domain_error("kmeans_balanced: flow_cost must be nonnegative");
+    return value;
+}
+
+template <class Point, class Center, class FlowCostFn>
+long long calculate_total_flow_cost(const vector<Point>& points, const vector<int>& labels,
+                                    const vector<Center>& centers, FlowCostFn& flow_cost) {
     __int128 total = 0;
     for (int i = 0; i < (int)points.size(); ++i) {
-        long long value = evaluate_flow_cost(points[i], centers[labels[i]], flow_cost);
-        if (value < 0) throw domain_error("kmeans_balanced: flow_cost must be nonnegative");
+        long long value = nonnegative_flow_cost(points[i], centers[labels[i]], flow_cost);
         total += value;
         if (total > numeric_limits<long long>::max()) throw overflow_error("kmeans_balanced: total flow cost does not fit in long long");
     }
     return (long long)total;
 }
 
-// 各クラスタの点数が ranges に収まる割り当てのうち、flow_cost の総和が最小のものを最小費用流で求める
+// 中心を固定し、整数コストについて点数条件を満たす最適な所属を求める。
 template <class Point, class Center, class FlowCostFn>
-void assign_balanced(const vector<Point>& points, const vector<Center>& centers, const vector<ClusterSizeRange>& ranges, vector<int>& labels, vector<int>& counts, FlowCostFn& flow_cost) {
-    int n = points.size(), cluster_count = centers.size();
-    int source = n + cluster_count;
-    int extra = source + 1;
-    int sink = source + 2;
-    int node_count = sink + 1;
-    constexpr __int128 acl_cost_limit = (__int128)8000000000000000000LL + 1000;
-    atcoder::mcf_graph<int, long long> graph(node_count);
-    vector<int> assignment_edges((size_t)n * cluster_count);
-    for (int i = 0; i < n; ++i) graph.add_edge(source, i, 1, 0);
-    for (int i = 0; i < n; ++i) for (int j = 0; j < cluster_count; ++j) {
-        long long value = evaluate_flow_cost(points[i], centers[j], flow_cost);
-        if (value < 0) throw domain_error("kmeans_balanced: flow_cost must be nonnegative");
-        if ((__int128)value * node_count > acl_cost_limit) throw overflow_error("kmeans_balanced: flow cost is too large");
-        assignment_edges[(size_t)i * cluster_count + j] = graph.add_edge(i, n + j, 1, value);
-    }
-    int lower_sum = 0;
-    for (int j = 0; j < cluster_count; ++j) {
-        lower_sum += ranges[j].lower;
-        graph.add_edge(n + j, sink, ranges[j].lower, 0);
-        graph.add_edge(n + j, extra, ranges[j].upper - ranges[j].lower, 0);
-    }
-    graph.add_edge(extra, sink, n - lower_sum, 0);
-    auto result = graph.flow(source, sink, n);
-    if (result.first != n) throw runtime_error("kmeans_balanced: no feasible assignment");
-    labels.assign(n, -1);
-    counts.assign(cluster_count, 0);
-    for (int i = 0; i < n; ++i) for (int j = 0; j < cluster_count; ++j) {
-        if (graph.get_edge(assignment_edges[(size_t)i * cluster_count + j]).flow == 0) continue;
-        labels[i] = j;
-        ++counts[j];
-        break;
-    }
-    for (int label : labels) if (label == -1) throw logic_error("kmeans_balanced: a point was not assigned");
+void assign_balanced(const vector<Point>& points, const vector<Center>& centers, vector<int>& labels,
+                     vector<int>& counts, FlowCostFn& flow_cost, ClusteringAuction& assignment,
+                     vector<long long>& cached, const vector<unsigned char>& changed) {
+    auto arc_cost = [&](int i, int j) {
+        size_t index = (size_t)i * centers.size() + j;
+        if (!cached.empty() && !changed[j])
+            return cached[index];
+        long long value = nonnegative_flow_cost(points[i], centers[j], flow_cost);
+        if (!cached.empty())
+            cached[index] = value;
+        return value;
+    };
+    auto result = assignment.solve(arc_cost);
+    labels = move(result.labels);
+    counts.assign(centers.size(), 0);
+    for (int c : labels)
+        ++counts[c];
 }
 
 template <class Point, class Center, class CenterFn>
-void calculate_balanced_centers(const vector<Point>& points, const vector<Center>& old_centers, const vector<int>& counts, const vector<int>& offsets, const vector<int>& members, vector<Center>& centers, CenterFn& center_of) {
+void calculate_balanced_centers(const vector<Point>& points, const vector<Center>& old_centers,
+                                const vector<int>& counts, const vector<int>& offsets, const vector<int>& members,
+                                vector<Center>& centers, CenterFn& center_of, const vector<unsigned char>& changed) {
     int cluster_count = old_centers.size();
     centers.clear();
     centers.reserve(cluster_count);
     for (int j = 0; j < cluster_count; ++j) {
-        if (counts[j] == 0) centers.emplace_back(old_centers[j]);
+        if (counts[j] == 0 || !changed[j])
+            centers.emplace_back(old_centers[j]);
         else centers.emplace_back(center_of(points, span<const int>(members.data() + offsets[j], counts[j])));
     }
 }
@@ -139,17 +134,48 @@ auto run_balanced(const vector<Point>& points, vector<Center> centers, const vec
         has_best = true;
     };
     int iterations = 0;
+    ClusteringAuction assignment(n, ranges);
+    vector<unsigned char> changed(cluster_count, 1);
+    vector<long long> cached;
+    bool store_costs = (int64_t)n * cluster_count <= 4000000;
+    bool update_columns = store_costs && max_iterations >= 12 && cluster_count >= 8 && n / cluster_count >= 32;
+    optional<DynamicClusteringAssignment> incremental;
+    vector<int> columns;
+    if (!update_columns && max_iterations >= 4 && store_costs)
+        cached.resize((size_t)n * cluster_count);
     while (iterations < max_iterations) {
-        assign_balanced(points, centers, ranges, new_labels, counts, flow_cost);
+        if (update_columns) {
+            auto arc = [&](int i, int c) { return nonnegative_flow_cost(points[i], centers[c], flow_cost); };
+            if (!incremental)
+                incremental.emplace(n, ranges, arc);
+            else {
+                columns.clear();
+                for (int c = 0; c < cluster_count; ++c)
+                    if (changed[c])
+                        columns.push_back(c);
+                incremental->set_columns(columns, arc);
+            }
+            new_labels = incremental->labels();
+            counts.assign(cluster_count, 0);
+            for (int c : new_labels)
+                ++counts[c];
+        } else
+            assign_balanced(points, centers, new_labels, counts, flow_cost, assignment, cached, changed);
         if (new_labels == labels) {
             Cost current_cost = calculate_total_cost(points, labels, centers, cost);
             long long current_flow_cost = calculate_total_flow_cost(points, labels, centers, flow_cost);
             if (!has_best || !(best_cost < current_cost)) save_best(move(current_cost), current_flow_cost, true);
             break;
         }
+        if (iterations > 0) {
+            fill(changed.begin(), changed.end(), 0);
+            for (int i = 0; i < n; ++i)
+                if (labels[i] != new_labels[i])
+                    changed[labels[i]] = changed[new_labels[i]] = 1;
+        }
         labels.swap(new_labels);
         build_members(labels, counts, offsets, members, cursor);
-        calculate_balanced_centers(points, centers, counts, offsets, members, new_centers, center_of);
+        calculate_balanced_centers(points, centers, counts, offsets, members, new_centers, center_of, changed);
         centers.swap(new_centers);
         ++iterations;
         Cost current_cost = calculate_total_cost(points, labels, centers, cost);
@@ -163,7 +189,7 @@ auto run_balanced(const vector<Point>& points, vector<Center> centers, const vec
 }
 
 /// @brief 中心 initial_centers から、各クラスタの点数を ranges の範囲に収めて k-means を行う
-/// 割り当ては flow_cost の総和が最小になるように決定する / flow_cost は非負の整数を返し、その値の (n + k + 3) 倍が 8e18 + 1000 を超えないこと
+/// 割り当ては flow_cost の総和が最小になるように決定する / flow_cost は非負の整数を返し、割当コストの総和は long long に収まること
 template <class Point, class Center, class CostFn, class FlowCostFn, class CenterFn>
 auto kmeans_balanced_from_centers(const vector<Point>& points, const vector<Center>& initial_centers, const vector<ClusterSizeRange>& ranges, CostFn cost, FlowCostFn flow_cost, CenterFn center_of, int max_iterations = 100) {
     return kmeans_detail::run_balanced(points, initial_centers, ranges, cost, flow_cost, center_of, max_iterations);

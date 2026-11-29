@@ -63,79 +63,59 @@ public:
     }
 
 private:
-    class UnionFind {
-    public:
-        explicit UnionFind(int n) : parent_((size_t)n, -1) {}
-
-        int root(int x) {
-            while (parent_[x] >= 0) {
-                if (parent_[parent_[x]] >= 0) parent_[x] = parent_[parent_[x]];
-                x = parent_[x];
-            }
-            return x;
-        }
-
-        int unite(int x, int y) {
-            x = root(x);
-            y = root(y);
-            if (x == y) return x;
-            if (parent_[x] > parent_[y]) swap(x, y);
-            parent_[x] += parent_[y];
-            parent_[y] = x;
-            return x;
-        }
-
-    private:
-        vector<int> parent_;
-    };
-
     void check_result() const {
         if (point_count < 0) throw logic_error("HierarchicalClusteringResult: point_count is negative");
+        if (point_count && 2LL * point_count - 2 > numeric_limits<int>::max())
+            throw length_error("hierarchical clustering: too many merge nodes");
         int expected = point_count == 0 ? 0 : point_count - 1;
         if ((int)merges.size() != expected) throw logic_error("HierarchicalClusteringResult: merge count is inconsistent");
     }
 
     vector<int> labels_after_merges(int merge_count) const {
         if (point_count == 0) return {};
-        UnionFind uf(point_count);
-        vector<int> representative((size_t)(2 * point_count - 1));
-        iota(representative.begin(), representative.begin() + point_count, 0);
+        vector<int> first(merge_count), result(point_count, -1);
         for (int i = 0; i < merge_count; ++i) {
             const auto& merge = merges[i];
-            int root = uf.unite(representative[merge.left], representative[merge.right]);
-            representative[point_count + i] = root;
+            auto representative = [&](int node) {
+                if (node < 0 || node >= point_count + i)
+                    throw logic_error("hierarchical clustering: invalid merge node");
+                return node < point_count ? node : first[node - point_count];
+            };
+            int a = representative(merge.left), b = representative(merge.right);
+            if (a > b)
+                swap(a, b);
+            if (a == b)
+                throw logic_error("hierarchical clustering: overlapping merge children");
+            first[i] = a;
+            result[b] = a;
         }
-        vector<int> root_label((size_t)point_count, -1);
-        vector<int> result((size_t)point_count);
-        int next_label = 0;
-        for (int point = 0; point < point_count; ++point) {
-            int root = uf.root(point);
-            if (root_label[root] == -1) root_label[root] = next_label++;
-            result[point] = root_label[root];
-        }
+        // 各組の最小の点番号を親にする。親は常に子より小さいので 1 回の走査で番号を付けられる
+        int next = 0;
+        for (int i = 0; i < point_count; ++i)
+            result[i] = result[i] < 0 ? next++ : result[result[i]];
         return result;
     }
 };
 
 namespace hierarchical_clustering_internal {
-class PackedDistances {
+template <class Weight> class PackedDistances {
 public:
     explicit PackedDistances(int n) : values_(checked_size(n)) {}
 
-    long double get(int a, int b) const {
+    Weight get(int a, int b) const {
         if (a == b) return 0;
         if (a > b) swap(a, b);
         return values_[index(a, b)];
     }
 
-    void set(int a, int b, long double value) {
+    void set(int a, int b, Weight value) {
         if (a == b) return;
         if (a > b) swap(a, b);
         values_[index(a, b)] = value;
     }
 
 private:
-    vector<long double> values_;
+    vector<Weight> values_;
 
     static size_t checked_size(int n) {
         if (n < 0) throw invalid_argument("hierarchical_clustering: point_count must not be negative");
@@ -153,7 +133,6 @@ struct RawMerge {
     int left;
     int right;
     int size;
-    int minimum_point;
     long double distance;
 };
 
@@ -163,9 +142,22 @@ inline long double updated_distance(HierarchicalLinkage linkage, long double dis
                                     long double distance_ab, int size_a, int size_b, int size_c) {
     if (linkage == HierarchicalLinkage::single) return min(distance_ac, distance_bc);
     if (linkage == HierarchicalLinkage::complete) return max(distance_ac, distance_bc);
-    if (linkage == HierarchicalLinkage::average) return (size_a * distance_ac + size_b * distance_bc) / (size_a + size_b);
+    if (linkage == HierarchicalLinkage::average) {
+        long double sum = size_a * distance_ac + size_b * distance_bc;
+        if (isfinite(sum))
+            return sum / (size_a + size_b);
+        return lerp(distance_ac, distance_bc, (long double)size_b / (size_a + size_b));
+    }
     long double numerator = (size_a + size_c) * distance_ac + (size_b + size_c) * distance_bc - size_c * distance_ab;
     long double result = numerator / (size_a + size_b + size_c);
+    if (!isfinite(result)) {
+        long double scale = max({distance_ac, distance_bc, distance_ab});
+        result = ((size_a + size_c) * (distance_ac / scale) + (size_b + size_c) * (distance_bc / scale) -
+                  size_c * (distance_ab / scale)) /
+                 (size_a + size_b + size_c) * scale;
+        if (!isfinite(result))
+            throw overflow_error("hierarchical clustering: Ward distance overflowed");
+    }
     return max((long double)0, result);
 }
 
@@ -180,8 +172,8 @@ inline HierarchicalClusteringResult reorder_merges(int point_count, const vector
         if (raw_merges[a].distance != raw_merges[b].distance) return raw_merges[a].distance < raw_merges[b].distance;
         return a < b;
     });
-    vector<int> new_id((size_t)(2 * point_count - 1), -1);
-    vector<int> minimum_point((size_t)(2 * point_count - 1));
+    vector<int> new_id(((size_t)2 * point_count - 1), -1);
+    vector<int> minimum_point(((size_t)2 * point_count - 1));
     iota(new_id.begin(), new_id.begin() + point_count, 0);
     iota(minimum_point.begin(), minimum_point.begin() + point_count, 0);
     result.merges.reserve(raw_merges.size());
@@ -208,78 +200,109 @@ HierarchicalClusteringResult hierarchical_clustering_by_index(
     using DistanceResult = remove_cv_t<remove_reference_t<invoke_result_t<PointDistance&, int, int>>>;
     static_assert(is_convertible_v<DistanceResult, long double>, "point_distance must return a value convertible to long double");
     if (point_count < 0) throw invalid_argument("hierarchical_clustering: point_count must not be negative");
+    if (point_count && 2LL * point_count - 2 > numeric_limits<int>::max())
+        throw length_error("hierarchical clustering: too many merge nodes");
     HierarchicalClusteringResult result;
     result.point_count = point_count;
     if (point_count <= 1) return result;
-    hierarchical_clustering_internal::PackedDistances distances(point_count);
-    vector<int> active_clusters((size_t)point_count);
-    vector<int> node((size_t)point_count);
-    vector<int> cluster_size((size_t)point_count, 1);
-    iota(active_clusters.begin(), active_clusters.end(), 0);
-    iota(node.begin(), node.end(), 0);
-    for (int b = 1; b < point_count; ++b) {
-        for (int a = 0; a < b; ++a) {
-            long double distance = (long double)point_distance(a, b);
-            if (!isfinite(distance) || distance < 0) throw invalid_argument("hierarchical_clustering: every distance must be finite and nonnegative");
-            if (linkage == HierarchicalLinkage::ward) distance *= distance;
-            if (!isfinite(distance)) throw overflow_error("hierarchical_clustering: squared Ward distance overflowed");
-            distances.set(a, b, distance);
-        }
-    }
-    vector<hierarchical_clustering_internal::RawMerge> raw_merges;
-    raw_merges.reserve((size_t)point_count - 1);
-    vector<int> chain;
-    chain.reserve((size_t)point_count);
-    // 最近傍の連鎖法で、互いに最も近い 2 クラスタを順に併合する
-    while ((int)active_clusters.size() > 1) {
-        // 併合では番号の小さいほうのスロットを残すため、クラスタ 0 は常に残る
-        if (chain.empty()) chain.push_back(0);
-        int a = chain.back();
-        int nearest = -1;
-        long double nearest_distance = numeric_limits<long double>::infinity();
-        for (int b : active_clusters) {
-            if (b == a) continue;
-            long double distance = distances.get(a, b);
-            if (nearest == -1 || distance < nearest_distance || (distance == nearest_distance && node[b] < node[nearest])) {
-                nearest = b;
-                nearest_distance = distance;
+    auto build = [&]<HierarchicalLinkage method, class Weight>() {
+        hierarchical_clustering_internal::PackedDistances<Weight> distances(point_count);
+        vector<int> active_clusters((size_t)point_count);
+        vector<int> node((size_t)point_count);
+        vector<int> cluster_size((size_t)point_count, 1);
+        iota(active_clusters.begin(), active_clusters.end(), 0);
+        iota(node.begin(), node.end(), 0);
+        for (int b = 1; b < point_count; ++b) {
+            for (int a = 0; a < b; ++a) {
+                Weight distance = (Weight)point_distance(a, b);
+                if (!isfinite(distance) || distance < 0)
+                    throw invalid_argument("hierarchical_clustering: every distance must be finite and nonnegative");
+                if constexpr (method == HierarchicalLinkage::ward)
+                    distance *= distance;
+                if (!isfinite(distance))
+                    throw overflow_error("hierarchical_clustering: squared Ward distance overflowed");
+                distances.set(a, b, distance);
             }
         }
-        if (chain.size() < 2 || nearest != chain[chain.size() - 2]) {
-            chain.push_back(nearest);
-            continue;
+        vector<hierarchical_clustering_internal::RawMerge> raw_merges;
+        raw_merges.reserve((size_t)point_count - 1);
+        vector<int> chain;
+        chain.reserve((size_t)point_count);
+        // 最近傍の連鎖法で、互いに最も近い 2 クラスタを順に併合する
+        while ((int)active_clusters.size() > 1) {
+            // 併合では番号の小さいほうのスロットを残すため、クラスタ 0 は常に残る
+            if (chain.empty())
+                chain.push_back(0);
+            int a = chain.back();
+            int nearest = -1;
+            Weight nearest_distance = numeric_limits<Weight>::max();
+            for (int b : active_clusters) {
+                if (b == a)
+                    continue;
+                Weight distance = distances.get(a, b);
+                if (nearest == -1 || distance < nearest_distance ||
+                    (distance == nearest_distance && node[b] < node[nearest])) {
+                    nearest = b;
+                    nearest_distance = distance;
+                }
+            }
+            if (chain.size() < 2 || nearest != chain[chain.size() - 2]) {
+                chain.push_back(nearest);
+                continue;
+            }
+            int b = nearest;
+            chain.pop_back();
+            chain.pop_back();
+            if (!chain.empty())
+                chain.pop_back();
+            int keep = min(a, b);
+            int remove = max(a, b);
+            int size_a = cluster_size[a];
+            int size_b = cluster_size[b];
+            int new_node = point_count + (int)raw_merges.size();
+            int left = node[a];
+            int right = node[b];
+            long double merge_distance = nearest_distance;
+            if constexpr (method == HierarchicalLinkage::ward)
+                merge_distance = sqrt(max((long double)0, nearest_distance));
+            raw_merges.push_back({left, right, size_a + size_b, merge_distance});
+            for (int c : active_clusters) {
+                if (c == a || c == b)
+                    continue;
+                Weight ac = distances.get(a, c), bc = distances.get(b, c), updated;
+                if constexpr (method == HierarchicalLinkage::single)
+                    updated = min(ac, bc);
+                else if constexpr (method == HierarchicalLinkage::complete)
+                    updated = max(ac, bc);
+                else
+                    updated = hierarchical_clustering_internal::updated_distance(method, ac, bc, nearest_distance,
+                                                                                 size_a, size_b, cluster_size[c]);
+                distances.set(keep, c, updated);
+            }
+            auto remove_position = lower_bound(active_clusters.begin(), active_clusters.end(), remove);
+            if (remove_position == active_clusters.end() || *remove_position != remove) {
+                throw logic_error("hierarchical_clustering: active cluster was not found");
+            }
+            active_clusters.erase(remove_position);
+            node[keep] = new_node;
+            cluster_size[keep] = size_a + size_b;
         }
-        int b = nearest;
-        chain.pop_back();
-        chain.pop_back();
-        if (!chain.empty()) chain.pop_back();
-        int keep = min(a, b);
-        int remove = max(a, b);
-        int size_a = cluster_size[a];
-        int size_b = cluster_size[b];
-        int new_node = point_count + (int)raw_merges.size();
-        int left = node[a];
-        int right = node[b];
-        int minimum_point = min(left < point_count ? left : raw_merges[left - point_count].minimum_point,
-                                right < point_count ? right : raw_merges[right - point_count].minimum_point);
-        long double merge_distance = nearest_distance;
-        if (linkage == HierarchicalLinkage::ward) merge_distance = sqrt(max((long double)0, nearest_distance));
-        raw_merges.push_back({left, right, size_a + size_b, minimum_point, merge_distance});
-        for (int c : active_clusters) {
-            if (c == a || c == b) continue;
-            long double updated = hierarchical_clustering_internal::updated_distance(
-                linkage, distances.get(a, c), distances.get(b, c), nearest_distance, size_a, size_b, cluster_size[c]);
-            distances.set(keep, c, updated);
-        }
-        auto remove_position = lower_bound(active_clusters.begin(), active_clusters.end(), remove);
-        if (remove_position == active_clusters.end() || *remove_position != remove) {
-            throw logic_error("hierarchical_clustering: active cluster was not found");
-        }
-        active_clusters.erase(remove_position);
-        node[keep] = new_node;
-        cluster_size[keep] = size_a + size_b;
+        return hierarchical_clustering_internal::reorder_merges(point_count, raw_merges);
+    };
+    // 単連結と完全連結の各距離は入力値のいずれかになるため、入力の型で距離表を保存できる
+    using Native =
+        conditional_t<is_arithmetic_v<DistanceResult> && !is_same_v<DistanceResult, bool>, DistanceResult, long double>;
+    switch (linkage) {
+    case HierarchicalLinkage::single:
+        return build.template operator()<HierarchicalLinkage::single, Native>();
+    case HierarchicalLinkage::complete:
+        return build.template operator()<HierarchicalLinkage::complete, Native>();
+    case HierarchicalLinkage::average:
+        return build.template operator()<HierarchicalLinkage::average, long double>();
+    case HierarchicalLinkage::ward:
+        return build.template operator()<HierarchicalLinkage::ward, long double>();
     }
-    return hierarchical_clustering_internal::reorder_merges(point_count, raw_merges);
+    throw invalid_argument("hierarchical_clustering: invalid linkage");
 }
 
 /// @brief 点の列 points と距離関数 point_distance(p, q) から階層クラスタリングを行う / 時間 O(n^2)、空間 O(n^2)
