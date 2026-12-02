@@ -4,7 +4,7 @@
 
 namespace flying_squirrel {
 
-/// @brief 1 操作で 1 世代進む、差分更新型の ChokudaiSearch
+/// @brief 1 回の操作で次の世代に進み、状態を差分更新する Chokudai Search
 template<typename ScoreType, typename HashType, class Action, class State, ScoreType INF, bool record_history=false>
 using ChokudaiSearch = chokudai_detail::Search<ScoreType, HashType, Action, State, INF, false, record_history>;
 

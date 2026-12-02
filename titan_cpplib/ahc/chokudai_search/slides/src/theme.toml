@@ -1,0 +1,21 @@
+[html]
+color_scheme = "dark"
+width_px = 1040
+page_height_px = 775
+font_size_px = 21
+line_height = 1.5
+
+[html.dark_colors]
+background = "121212"
+panel = "161F28"
+text = "EFF5FA"
+primary = "86DDE4"
+accent = "FFB6A9"
+surface = "23333F"
+line = "455A69"
+edge = "91A9B5"
+expanded = "175365"
+pending = "402F18"
+pending_edge = "F1C36B"
+goal = "193C31"
+goal_edge = "91E5AD"

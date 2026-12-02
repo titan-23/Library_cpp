@@ -1,0 +1,47 @@
+.sk-cover, .sk-section { border-radius: 0; border-top: 4px solid var(--sk-color-primary); }
+.sk-cover { display: grid; align-content: center; gap: 24px; }
+.sk-cover h1 { margin: 0; font-size: 2.4em; }
+.sk-cover nav ol { margin: 0; padding-left: 1.6em; }
+.sk-cover nav li { padding: 3px 0 3px .4em; }
+.sk-cover nav li::marker, .sk-section::before { color: var(--sk-color-primary); }
+.sk-cover nav a { text-underline-offset: .2em; }
+.sk-section h2 { margin: 0 0 14px; font-size: 1.65em; }
+.sk-section p { margin: 8px 0; }
+.sk-section code { font-size: .91em; }
+.sk-section .finding { margin-top: 16px; color: var(--sk-color-accent); font-weight: 700; }
+.queue, .step { padding: .4em .7em; background: var(--sk-color-surface); }
+.queue strong, .step strong { margin-right: 1em; color: var(--sk-color-primary); }
+.tree-wrap, .table-wrap { margin-block: 12px; overflow-x: auto; }
+.tree { display: block; width: 100%; height: auto; }
+.tree text { fill: var(--sk-color-text); font-family: var(--sk-font-body); }
+.tree .turn { text-anchor: middle; font-size: 20px; }
+.tree .guide { stroke: var(--sk-color-line); stroke-dasharray: 3 7; }
+.tree .edge { stroke: var(--sk-color-edge); stroke-width: 2; }
+.tree .best-path { stroke: var(--sk-color-goal_edge); stroke-width: 4; }
+.tree .node { fill: var(--sk-color-surface); stroke: var(--sk-color-edge); stroke-width: 2; }
+.tree .expanded { fill: var(--sk-color-expanded); stroke: var(--sk-color-primary); }
+.tree .pending { fill: var(--sk-color-pending); stroke: var(--sk-color-pending_edge); stroke-dasharray: 6 3; }
+.tree .goal, .tree .best { fill: var(--sk-color-goal); stroke: var(--sk-color-goal_edge); }
+.tree .best { stroke-width: 3; }
+.tree .excluded { stroke-dasharray: 3 4; }
+.tree .name { font-size: 22px; font-weight: 700; }
+.tree .status { text-anchor: end; font-size: 17px; }
+.sk-section table { width: 100%; font-variant-numeric: tabular-nums; }
+.sk-section th, .sk-section td { border: 0; border-bottom: 1px solid var(--sk-color-line); padding: .65em .45em; }
+.sk-section th { color: var(--sk-color-primary); background: var(--sk-color-surface); }
+.sk-section .cap-defs { margin: 14px 0; padding-left: 1.4em; }
+.cap-defs li { margin: .25em 0; }
+.cap-defs strong { color: var(--sk-color-primary); }
+@media screen and (max-width: 1105px) {
+  body { width: auto; margin: 0 12px; }
+  .sk-cover, .sk-section { height: auto; min-height: auto; margin: 16px 0; padding: 16px; }
+  .sk-section { scroll-margin-top: 8px; }
+}
+@media screen and (max-width: 800px) {
+  body { font-size: 18px; }
+  .sk-cover h1 { font-size: 1.8em; }
+  .sk-section h2 { font-size: 1.4em; }
+  .tree { min-width: 840px; }
+  .table-wrap table { min-width: 700px; }
+  .queue strong, .step strong { display: block; }
+}

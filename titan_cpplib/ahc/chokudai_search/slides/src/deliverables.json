@@ -1,0 +1,37 @@
+{
+  "artifacts": {
+    "../chokudai_search.pdf": "40d333836322cd3032aeba15e5cb542152de691bb75f383b74ba03ae49f71802",
+    "../html/assets/db2d53ea6812ab009b388b18.css": "37547c214a050323d361648251f5f7fb05d2c0b37215c4629581e02cfb9c8d4e",
+    "../html/assets/slidekit.css": "939770f393548e534cb3b2fe9d460221680e433a971b20d9923fb39261179280",
+    "../html/index.html": "1f2df5f92089c62d058df5d0bde429da5905800f9e37167abbcb1ca4afa18d33"
+  },
+  "exported_at": "2026-12-02T17:31:09.516560+00:00",
+  "final_check": {
+    "checked_at": "2026-12-02T17:31:09.514381+00:00",
+    "sha256": "0691f2ce882d96c2e530ef8fab37acc0d28d255cc05511bc4307a7315117831e",
+    "summary": {
+      "errors": 0,
+      "reviewers": [
+        "Codex"
+      ],
+      "reviews": {
+        "carried": 0,
+        "renumbered": 0,
+        "required": 9,
+        "satisfied": 9
+      },
+      "warnings": {
+        "accepted": 0,
+        "declared": 0,
+        "total": 0,
+        "unaccepted": 0
+      }
+    }
+  },
+  "manifest_hash": "15de12102caf03db1bdfbbc3ac0f37294d98a39722f20588c72abc07178954fb",
+  "project": "deck.toml",
+  "review_hash": "bdc34d8657bceaf4be7f60a7640258f048241a26280b38f029ba3dacfd971446",
+  "run": "out/runs/0004",
+  "run_id": "0004",
+  "schema_version": 2
+}

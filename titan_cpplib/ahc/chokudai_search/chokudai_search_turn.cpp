@@ -4,7 +4,7 @@
 
 namespace flying_squirrel {
 
-/// @brief Action::target_turn で複数世代先へ進む、差分更新型の ChokudaiSearch
+/// @brief 到達世代を Action::target_turn で指定し、状態を差分更新する Chokudai Search
 template<typename ScoreType, typename HashType, class Action, class State, ScoreType INF, bool record_history=false>
 using ChokudaiSearchTurn = chokudai_detail::Search<ScoreType, HashType, Action, State, INF, true, record_history>;
 

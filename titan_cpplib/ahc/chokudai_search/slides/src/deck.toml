@@ -1,0 +1,13 @@
+format = "html"
+theme = "theme.toml"
+
+[metadata]
+title = "探索木で見る Chokudai Search"
+language = "ja"
+author = ""
+last_modified_by = ""
+
+[deliverables]
+html = "../html"
+pdf = "../chokudai_search.pdf"
+record = "deliverables.json"

@@ -1,38 +1,31 @@
 # Chokudai Search の使用方法
 
-Chokudai Search は、各世代に未展開の候補を残し、浅い世代から順に上位の候補を少しずつ展開する探索です。
-同じ世代を何度も巡回するため、最初の巡回で選ばれなかった候補も後から探索できます。
-スコアは小さいほど良いものとして扱います。
+Chokudai Search は未展開の候補を世代ごとのキューに保存し、世代番号の小さい順に各キューを巡回します。同じ世代ではスコアの小さい候補から展開します。各巡回で選ばれなかった候補もキューに残るため、後の巡回で展開できます。[巡回と枝刈りの図解 (HTML スライド)](slides/html/index.html)
 
-問題側の `Action` と `State`、設定の `BeamParam`、戻り値の `BeamResult` は既存のビームサーチと共通です。
-探索中は `State` を一つだけ保持し、候補間の移動を `apply_op` と `rollback` で行います。
+問題ごとに定義する `Action` と `State`、探索設定 `BeamParam`、戻り値 `BeamResult` は既存のビームサーチと共通です。探索中は 1 個の `State` を保持し、`rollback` と `apply_op` で現在の候補から次の候補へ移動します。
 
 ## 実装の選択
 
-| | 毎世代型 | 世代をスキップする型 |
+| | 毎世代型 | ターン指定型 |
 |---|---|---|
-| include | `titan_cpplib/ahc/chokudai_search/chokudai_search.cpp` | `titan_cpplib/ahc/chokudai_search/chokudai_search_turn.cpp` |
-| クラス | `flying_squirrel::ChokudaiSearch` | `flying_squirrel::ChokudaiSearchTurn` |
+| インクルードするファイル | `titan_cpplib/ahc/chokudai_search/chokudai_search.cpp` | `titan_cpplib/ahc/chokudai_search/chokudai_search_turn.cpp` |
+| 探索クラス | `flying_squirrel::ChokudaiSearch` | `flying_squirrel::ChokudaiSearchTurn` |
 | 別名 | `ChokudaiSearchWithTree` | `ChokudaiSearchWithTreeTurn` |
-| 次の世代 | 現在の世代 + 1 | `Action::target_turn` |
-| 対応する既存 State | `beam_search.cpp` 用 | `beam_search_turn.cpp` 用 |
+| 1 回の操作で到達する世代 | 現在の世代 + 1 | `Action::target_turn` |
+| 対応するビームサーチの `State` | `beam_search.cpp` 用 | `beam_search_turn.cpp` 用 |
 
-二つの実装は同時に include できます。どちらも C++20 で利用します。
-クラスと別名のテンプレート引数は共通です。
+両方の実装を同じ C++20 のプログラムで使用できます。探索クラスとその別名には共通のテンプレート引数を指定します。
 
 ```cpp
 template<typename ScoreType, typename HashType, class Action, class State,
          ScoreType INF, bool record_history = false>
 ```
 
-問題ごとに内容を記述するテンプレートは `chokudai_search_state.cpp` と `chokudai_search_state_turn.cpp` です。
-追加の設定は `chokudai_param.cpp`、二つの型に共通する探索本体は `chokudai_search_base.cpp` にあります。
-通常は選択した探索本体だけを include すれば、`BeamParam`、`ChokudaiParam`、`BeamResult` も利用できます。
+問題固有の `Action` と `State` の実装例は、毎世代型が `chokudai_search_state.cpp`、ターン指定型が `chokudai_search_state_turn.cpp` です。共通の探索処理は `chokudai_search_base.cpp`、追加の設定は `chokudai_param.cpp` にあります。表の探索クラスをインクルードすると `BeamParam` と `ChokudaiParam`、`BeamResult` も使用できます。
 
 ## 最小の呼び出し例
 
-既存の毎世代型ビームサーチ用に `ScoreType`、`HashType`、`Action`、`State`、`INF` を定義してある場合は、
-探索クラスを変更するだけで利用できます。
+既存の毎世代型ビームサーチで定義した型 `ScoreType`, `HashType`, `Action`, `State` と定数 `INF` を使用できます。
 
 ```cpp
 #include "titan_cpplib/ahc/chokudai_search/chokudai_search.cpp"
@@ -40,9 +33,9 @@ template<typename ScoreType, typename HashType, class Action, class State,
 using Search = flying_squirrel::ChokudaiSearch<
     ScoreType, HashType, Action, State, INF>;
 
-// 最大 100 世代
-// 1 巡回につき各世代から最大 1 状態を展開する
-// 探索開始から 1,900 ms を過ぎたら打ち切る
+// 最大世代を 100 に設定する
+// 1 巡回につき各世代から親を最大 1 個展開する
+// 制限時間を 1,900 ms に設定する
 flying_squirrel::BeamParam param(100, 1, 1900.0);
 Search search;
 auto result = search.search(param);
@@ -51,11 +44,11 @@ for (const Action &action : result.actions) {
     // 根から順に操作を出力する
 }
 if (result.final_state) {
-    // result.actions を適用した最終 State を参照できる
+    // result.actions を適用した最終状態を参照する
 }
 ```
 
-世代をスキップする型では include とクラスを次のように置き換えます。
+ターン指定型ではインクルードするファイルと探索クラスを変更します。
 
 ```cpp
 #include "titan_cpplib/ahc/chokudai_search/chokudai_search_turn.cpp"
@@ -64,45 +57,63 @@ using Search = flying_squirrel::ChokudaiSearchTurn<
     ScoreType, HashType, Action, State, INF>;
 ```
 
-この場合の `State` には、既存の `beam_search_turn.cpp` と同じインターフェースを実装します。
-`target_turn` が `0 → 3 → 7` と進む経路では、操作数は 2、到達世代は 7 になります。
+`State` のインターフェースは `beam_search_turn.cpp` と共通です。世代 0 から世代 3 を経由して世代 7 に到達する経路の操作数は 2 です。
 
 ## 設定と巡回
 
-探索には `BeamParam(max_turn, beam_width, time_limit_ms)` をそのまま渡すことができます。
+`BeamParam(max_turn, beam_width, time_limit_ms)` で最大世代・展開幅・制限時間を指定します。
 
 | 設定 | Chokudai Search での意味 |
 |---|---|
-| `max_turn` | 到達を許す世代の最大値。毎世代型では操作数の最大値と等しい。正の値が必要 |
-| `beam_width` | 1 巡回で各世代から展開する状態数の上限。正の値が必要 |
-| `time_limit` | 探索開始からの時間上限 [ms]。`0` 以上の場合に有効で、負の場合は時間無制限 |
-| `is_adjusting` | 使用しない。展開数は `beam_width` で固定 |
-| `clear_hash_every_turn` | 使用しない。世代ごとに探索全体を通して重複除去する |
-| `hash_window_turns` | 使用しない |
-| `seen_hash_capacity_hint` | 使用しない |
+| `max_turn` | 到達できる最大の世代番号。正の値を指定する。毎世代型では最大操作数に等しい |
+| `beam_width` | 1 巡回につき各世代で展開する親の数の上限。正の値を指定する |
+| `time_limit` | 探索開始からの制限時間 [ms]。負の値は無制限 |
+| `is_adjusting` | 使用しない。各巡回の展開幅は `beam_width` で固定 |
+| `clear_hash_every_turn`, `hash_window_turns`, `seen_hash_capacity_hint` | 使用しない。ハッシュ値ごとの最良スコアは世代別に探索終了まで保持する |
 
-各巡回では世代の小さい順に候補を展開します。巡回の途中で生成したより大きい世代の候補も、同じ巡回でその世代に進んだときに展開できます。
-初期状態の展開も最初の巡回に含めます。`max_turn` に達した状態と `finished` の状態はそれ以上展開しません。
-`beam_width` は保存する候補数を制限しません。まだ展開していない候補は次の巡回に残します。
+最初の巡回では根から展開します。巡回中に生成した子も、その到達世代を訪れた時点で展開の対象になります。同点では先にキューに登録した候補を優先します。完成解と最大世代に到達した候補は評価した時点で経路を比較し、それ以上展開しません。
 
-時間に依存しない打ち切りには、`BeamParam` を継承した `ChokudaiParam` の `max_sweeps` を使用します。
+`BeamParam` を継承する `ChokudaiParam` では巡回数の上限 `max_sweeps` も指定できます。
 
 ```cpp
 flying_squirrel::ChokudaiParam param(100, 1, -1);
-param.max_sweeps = 20;  // 各世代を最大 20 回巡回する
+param.max_sweeps = 20;  // 巡回数の上限を 20 に設定する
 auto result = search.search(param);
 ```
 
-`max_sweeps` の既定値は `-1` で、この場合は巡回数を制限しません。`0` では初期状態も展開せずに終了し、`-1` 未満は不正な設定です。
-時間と巡回数を両方指定した場合は、先に達した上限で停止します。
-どちらも無制限の場合は展開可能な候補がなくなるまで探索するため、探索空間が大きいと実行時間とメモリ使用量が増加します。
+`max_sweeps` の既定値は `-1` (無制限) です。`0` なら根を展開する前に終了し、`-1` 未満は不正な設定です。制限時間と巡回数の上限を併用した場合は、どちらかの上限に達した時点で停止します。両方とも無制限なら未展開の候補がなくなるまで探索します。
 
-`ChokudaiParam` はそのまま `search` に渡します。`BeamParam` へコピーしたり `BeamParam&` として渡したりすると、
-追加の設定である `max_sweeps` は探索に反映されません。
+巡回数や候補数を制限する場合は `ChokudaiParam` 型のまま `search` に渡します。`BeamParam` にコピーするか `BeamParam&` として渡すと、`BeamParam` 用の関数が呼ばれ、追加の 3 項目は適用されません。
+
+巡回数に上限があり、親ごとの候補数制限と履歴記録がともに無効な場合は、残りの巡回で展開されないと判定できた途中候補を保存しません。たとえば、ある世代であと 4 件しか展開できず、新しい候補と同点以上の順位に異なるハッシュ値の候補が 4 件あれば、その 4 件が先に展開の対象になります。同じハッシュ値の候補を更新するにはスコアの改善が必要なので、新しい候補の順位が更新によって繰り上がることもありません。判定は `try_op` の後に行います。完成解と最大世代に到達した候補は常に評価し、`record_history = true` の場合は未展開の候補も履歴に記録します。
+
+### 親ごとの上限と世代ごとの上限
+
+| 設定 | 制限する件数 |
+|---|---|
+| `max_children_per_expand = K` | 1 回の展開で親から各世代のキューへ渡す途中候補の総数 |
+| `max_pending_per_turn = M` | 複数の親や巡回を通じて同じ世代で同時に保留する途中候補の数 |
+
+どちらも既定値は `0` (無制限) です。片方だけでも両方でも指定できます。件数を制限すると除外した候補から先の経路が探索されず、最終スコアが変化することがあります。
+
+```cpp
+flying_squirrel::ChokudaiParam param(600, 2, 300.0);
+param.max_children_per_expand = 8;
+param.max_pending_per_turn = 64;
+auto result = search.search(param);
+```
+
+この設定では各巡回で世代ごとに最大 2 個の親を展開します。途中候補を選ぶ手順は次のとおりです。
+
+1. 親から可能な操作を評価します。到達世代のキューが満杯で保留中の最大スコア以上の候補や、同じ世代・同じハッシュ値の最良スコアを改善しない候補は除外します。
+2. 同じ親の子を到達世代とハッシュ値の組でまとめ、各組でスコアが最小の子を残します。その中からスコア順に最大 8 件を選び、元の列挙順に各世代のキューへ渡します。同点では先に列挙した子を優先します。ターン指定型でも 8 件の上限は全到達世代の合計に適用します。
+3. 各世代のキューは最大 64 件を保留します。同じハッシュ値の候補がキューにあれば、より小さいスコアの候補に置き換えます。満杯のキューに別の候補を追加するには、保留中の最大スコアより小さいことが条件です。その場合は順位が最も低い 1 件を除外します。
+
+保留中の候補を展開するとキューの件数が減り、次の候補を追加できます。キューから除外した後も、その世代で採用したハッシュ値ごとの最良スコアは保持します。完成解 (`finished = true`) と最大世代の候補には K, M の上限を適用せず、それぞれの種類で最良の経路を記録します。
 
 ## State のインターフェース
 
-どちらの型でも次の関数を実装します。
+両方の型で次の 3 関数を実装します。
 
 ```cpp
 void init();
@@ -110,8 +121,7 @@ void apply_op(const Action &action);
 void rollback(const Action &action);
 ```
 
-`init` は探索ごとに一度呼び出されます。`try_op` は State を変更せず、Action にロールバック用の情報などを記録します。
-`apply_op` と `rollback` は差分更新として実装し、ロールバックでは適用時の変更を取り消します。探索中に State はコピーしません。
+探索開始時に `init` を 1 回呼び出します。`try_op` は `State` を変更せずに操作後の状態を評価し、適用と取り消しに必要な情報を `Action` に記録します。`apply_op` は操作を適用し、`rollback` はその操作で生じた変更を取り消します。
 
 ### 毎世代型
 
@@ -119,20 +129,19 @@ void rollback(const Action &action);
 template<class Submit>
 void enumerate_actions(int turn, const Action &last_action,
                        Submit &&submit) const {
-    // turn == 0 では last_action はダミー
+    // turn == 0 は根を表すため last_action を参照しない
     Action action;
     // 合法な操作ごとに action を設定して submit(action) を呼び出す
-    // submit.threshold() を既存コードと同様に参照できる
+    // submit.threshold() は INF を返す
 }
 
 tuple<ScoreType, HashType, bool>
 try_op(Action &action, ScoreType threshold) const;
 ```
 
-古い形式の `enumerate_actions(vector<Action>& actions, int turn, const Action& last_action, ScoreType threshold)`
-にも対応しています。両方を実装している場合はコールバック形式を使用します。
+操作を列挙する関数には、ベクターを受け取る形式 `enumerate_actions(vector<Action>& actions, int turn, const Action& last_action, ScoreType threshold)` も使用できます。両形式を実装した場合は `submit` を受け取る形式を使用します。
 
-### 世代をスキップする型
+### ターン指定型
 
 ```cpp
 struct Action {
@@ -144,111 +153,94 @@ template<class Submit>
 void enumerate_actions(const Action &last_action, Submit &&submit) const {
     // last_action.target_turn == -1 なら初期状態
     // 合法な操作ごとに submit(action) を呼び出す
-    // submit.threshold(target_turn) を参照できる
+    // submit.threshold(target_turn) は INF を返す
 }
 
 tuple<ScoreType, HashType, bool>
 try_op(Action &action, const vector<ScoreType> &thresholds) const;
 ```
 
-`try_op` で `action.target_turn` を確定させます。この値は現在の世代より真に大きく、`max_turn` 以下である必要があります。
-条件を満たさない候補は採用しません。同じ列挙の中で到達世代の異なる候補を混在させることができます。
-`thresholds` の長さは `max_turn + 1` です。問題側で `thresholds[action.target_turn]` を参照する場合は、
-先に添字の範囲を確認します。
+`try_op` で操作の到達世代を `action.target_turn` に設定します。採用する候補は `現在の世代 < action.target_turn <= max_turn` を満たす必要があります。同じ親から異なる世代に到達する操作も列挙できます。`thresholds` の要素数は `max_turn + 1` です。`thresholds[action.target_turn]` を参照する前に添字が範囲内にあることを確認してください。
 
-### 評価、閾値、重複除去
+### スコア・閾値・重複除去
 
-`try_op` の戻り値は `{次状態のスコア, 次状態のハッシュ, finished}` です。
-スコアが `INF` 以上の候補は採用しません。
+`try_op` は操作後のスコア、ハッシュ値、完成解かどうかをこの順に返します。スコアが `INF` 以上の候補は採用しません。
 
-`submit.threshold()` と `submit.threshold(target_turn)` が返す値と `try_op` に渡す閾値は、常に `INF` です。
-この探索はビーム幅で候補を除外しないため、ビームサーチの「保存した候補の中の最悪スコア」に相当する枝刈りの閾値は使用しません。
-途中の候補と完成解ではスコアの大小関係が保証されないため、完成解を得た後も途中の候補をスコアで枝刈りしません。
+`submit.threshold()` と `submit.threshold(target_turn)` の戻り値、ならびに `try_op` に渡す閾値はいずれも `INF` です。完成解かどうかは `try_op` の戻り値で判定するため、親ごと・世代ごとの件数制限は評価後の途中候補に適用します。
 
-未完成で最大世代に達していない候補は、世代とハッシュが同じ候補のこれまでの最良スコアを真に改善する場合だけ採用します。
-展開済みの状態についても最良スコアを記録し、スコアを改善する経路が後から見つかった場合は、その状態が再び展開の対象になります。
-ハッシュが同じでも世代が異なる候補は別の候補として扱います。
-ハッシュには、その世代以降の遷移と評価に必要な状態を含めます。
+途中候補は到達世代とハッシュ値の組で識別します。初めて採用した組について最良スコアを記録し、以降はスコアがそれより小さい場合だけ更新します。展開済みでも、より小さいスコアで同じ状態に到達した場合は再び展開の対象になります。ハッシュ値にはその世代以降の遷移と評価に必要な状態を反映してください。
 
-`finished=true` は最終解として採用できる状態を表し、その状態はそれ以上展開しません。
-完成解を見つけた後も残りの候補を探索し、よりスコアの小さい完成解が見つかった場合は更新します。
-完成解と最大世代に達した候補は、それぞれの種類のこれまでの最良スコアと直接比較します。未完成の候補とハッシュが重複していても破棄しません。
-遷移先のない状態は、`finished` にせずに合法な操作を一つも submit しないことで表します。
+`finished = true` は完成解を表します。完成解を得た後も探索を続け、より小さいスコアの完成解が見つかった時点で記録を更新します。完成解と最大世代の候補は種類別にスコアを比較するため、途中候補とハッシュ値が一致しても評価の対象になります。遷移先のない未完成状態では `finished = false` とし、操作を列挙する際に `submit` を呼び出しません。
 
 ## 戻り値と停止理由
 
-戻り値の型は既存のビームサーチと同じ `BeamResult<ScoreType, Action, State>` です。
-返す経路は次の優先順位で選択します。
+戻り値は既存のビームサーチと共通の `BeamResult<ScoreType, Action, State>` です。次の優先順位で候補を選び、根からその候補までの経路を返します。
 
-1. `finished=true` の候補のうちスコアが最小のもの
-2. 完成解がない場合は、`max_turn` に到達した候補のうちスコアが最小のもの
-3. どちらもない場合は、受理した候補が到達した最大の世代にある途中経路のうちスコアが最小のもの
+1. 完成解のうちスコアが最小の候補
+2. 完成解がなければ、最大世代に到達した候補のうちスコアが最小の候補
+3. どちらもなければ、採用した途中候補の到達世代が最も大きく、その世代でスコアが最小の候補
 
 | フィールド | 意味 |
 |---|---|
 | `actions` | 根から選択した候補までの操作列 |
-| `score` | 選択した候補の評価値。経路がない場合は `INF` |
-| `turns_done` | 探索中に生成した有効な候補が到達した最大の世代。巡回数や返す経路の操作数とは異なる |
-| `elapsed_ms` | 探索にかかった時間 [ms]。最終 State の復元時間は含まない |
-| `status` | 下表の終了状態 |
-| `final_state` | `actions` を適用した最終状態。生成しない場合と経路がない場合は `nullptr` |
+| `score` | 選択した候補のスコア。経路がなければ `INF` |
+| `turns_done` | 探索中に生成した有効な候補の到達世代の最大値 |
+| `elapsed_ms` | 探索開始から操作列の復元までの経過時間 [ms]。最終状態の復元時間は含まない |
+| `status` | 返した解の種類または停止理由を表す `BeamStatus` |
+| `final_state` | 根から `actions` を適用した最終状態。経路がない場合や最終状態の復元を省略した場合は `nullptr` |
 
 | `BeamStatus` | 条件 |
 |---|---|
-| `Finished` | 完成解を返す |
-| `MaxTurnReached` | 完成解がなく、最大世代の経路を返す |
-| `TimeLimitReached` | 完成解も最大世代の経路もなく、時間上限で停止した |
-| `SweepLimitReached` | 完成解も最大世代の経路もなく、巡回数の上限で停止した |
-| `NoCandidates` | 完成解も最大世代の経路もなく、展開できる候補がなくなった |
-| `InvalidParameter` | `max_turn <= 0`、`beam_width <= 0`、`max_sweeps < -1`、または `time_limit` が NaN か無限大 |
+| `Finished` | 完成解を返した |
+| `MaxTurnReached` | 完成解がなく、最大世代に到達した経路を返した |
+| `TimeLimitReached` | 完成解も最大世代の経路もなく、制限時間に達した |
+| `SweepLimitReached` | 完成解も最大世代の経路もなく、巡回数の上限に達した |
+| `NoCandidates` | 完成解も最大世代の経路もなく、未展開の候補が尽きた |
+| `InvalidParameter` | `max_turn <= 0`, `beam_width <= 0`, `max_sweeps < -1` のいずれかに該当する、K または M が負、あるいは `time_limit` が NaN または無限大 |
 
-たとえば時間上限で探索を停止した場合も、完成解があれば `status == Finished` になります。
-`TimeLimitReached`、`SweepLimitReached`、`NoCandidates` の場合も途中経路を返すことがあります。
-`result.finished()` は `status == Finished` であること、`result.has_path()` は操作列が空でないことを表します。
+制限時間に達しても完成解があれば `status` は `Finished` です。`TimeLimitReached`, `SweepLimitReached`, `NoCandidates` の場合は途中経路を返すことがあります。`result.finished()` は `status == Finished` のとき、`result.has_path()` は操作列が空でないときに `true` を返します。
 
-最終 State が不要な場合は `search.search<false>(param)` を呼び出します。
-この場合は State のコピーとムーブが禁止されていても利用できます。
-既定の `search<true>` では最終 State を結果に格納するため、State がムーブまたはコピー可能である必要があります。
+最終状態が不要なら `search.search<false>(param)` を呼び出します。この形式はコピーもムーブもできない `State` に対応します。既定の `search<true>` では `State` をムーブまたはコピーして結果に格納します。
 
 ## 既存ビームサーチからの移行
 
-`Action`、`State`、`BeamParam`、結果の受け取り方は、対応する型の既存コードを流用できます。
-include と探索クラスを置き換えた上で、次の設定と終了条件を見直します。
+対応する型の `Action`, `State`, `BeamParam` と結果を処理するコードを再利用できます。インクルードするファイルと探索クラスを変更し、次の設定と終了条件を確認してください。
 
-- `beam_width` は、各世代に残す件数ではなく巡回ごとに展開する件数を表します。`1` などの小さな値から調整するようにします。
-- `time_limit` は `is_adjusting` に関係なく探索を時間で打ち切る上限になります。負の場合は時間無制限です。
-- `finished` の状態を見つけても停止せず、時間か巡回数の上限に達するか、候補がなくなるまで探索を続けます。
-- ハッシュに関する `BeamParam` の設定は使用せず、常に世代ごとに探索中の最良スコアを記録します。
-- 閾値は常に `INF` です。threshold を使用する既存の早期打ち切りのコードはそのまま呼び出すことができますが、ビーム幅による枝刈りは発生しません。
-- 候補が尽きた場合も途中経路を返すことがあるため、`status` と `actions` をそれぞれ確認します。
+- `beam_width` には 1 巡回につき各世代で展開する親の数を指定します。`1` などの小さい値から調整できます。
+- `time_limit` は `is_adjusting` の値にかかわらず適用されます。負の値は無制限です。
+- 完成解を得た後も、未展開の候補が尽きるか、制限時間または巡回数の上限に達するまで探索します。
+- ハッシュに関する `BeamParam` の設定は使用しません。最良スコアは世代とハッシュ値の組ごとに保存します。
+- 既存の閾値判定は引き続き使用できます。閾値は常に `INF` なので、展開幅に応じて閾値が変化することはありません。
+- 候補が尽きても途中経路を返す場合があります。停止理由は `status`、経路の有無は `has_path()` で確認します。
 
-## 時間、メモリ、履歴
+## 計算量・メモリ使用量・探索履歴
 
-時間上限は、状態を展開する前と `submit` の呼び出し時に確認します。
-`enumerate_actions` の中で submit せずに長時間計算する処理や、一回の `try_op` などの実行中は、時間上限に達しても中断できません。
-解の操作列と最終 State の復元にも時間が必要なため、提出時は出力にかかる時間も考慮して `time_limit` に余裕を持たせるようにします。
+### 制限時間と計算量
 
-受理した候補数を `N`、最大操作数を `D` とすると、候補の優先度付きキューへの追加と取り出しは `O(log N)`、
-一つの候補へ移動するための差分操作数は最悪 `O(D)` です。
-このほかに、合法な操作の生成と評価、巡回の管理に時間がかかります。
+候補の展開前と `submit` の呼び出し時に経過時間を確認します。`enumerate_actions` が次に `submit` を呼ぶまでの処理や、実行中の `try_op` は途中で中断しません。提出用の制限時間を設定する際は、これらの処理と経路の復元、結果の出力に必要な時間を見込みます。
 
-探索中は、候補ごとの Action と親の情報、未展開の候補のキュー、世代とハッシュごとの最良スコアを保持します。
-主なメモリ使用量は受理した候補数と世代数に比例します。State を候補ごとにコピーする必要はありませんが、
-`beam_width` を小さくしてもメモリ使用量は制限されません。
-親の経路からも最良解からも参照されなくなったノードの領域は再利用します。
-一方で、展開済みのハッシュの最良スコアは探索の終了まで残り、未展開の候補とその親も保持するため、探索時間に応じてメモリ使用量が増加します。
+履歴を記録しない場合は世代ごとに 4 分ヒープで未展開の候補を管理し、ハッシュ表に各候補の最良スコアとヒープ内の位置を記録します。世代ごとの上限 M が正の場合は、順位が最も低い候補を取り出すための最大ヒープも保持します。採用した候補数を N とすると、ヒープへの追加・更新・取り出しは `O(log N)`、ハッシュ表の検索・登録は期待償却 `O(1)` です。
 
-`verbose=true` を指定すると、標準エラーへ探索のログを出力します。
-テンプレート引数 `record_history=true` と `history_file` を指定すると、既存のビームサーチと同じ形式の JSON の履歴を出力します。
-履歴を出力する場合は `Action::to_string() const` と `State::get_state_info() const` も実装します。
-履歴には生成した候補の情報を保存するため、通常の探索より多くの時間とメモリを使用します。
-`BeamParam` の集計用の `int` フィールドは上限で飽和させます。集計値は探索順や展開数の決定には使用しません。
+現在の候補から次に展開する候補へ移動するときは、両候補の最近共通祖先 (LCA) まで `rollback` し、そこから移動先まで `apply_op` します。探索木の深さは根からの操作数です。最大操作数を D とすると、1 回の移動に必要な差分更新は最悪 `O(D)` 回です。このほかに操作の列挙・評価と世代の巡回に時間を要します。
+
+### メモリ使用量
+
+探索中は 1 個の `State` を更新します。各ノードには親への参照と操作を保持し、未展開の候補や返却する経路などから参照されなくなったノードの領域を再利用します。途中候補をキューから除外した後も、採用した世代とハッシュ値の組ごとに最良スコアを保持します。このため、探索が進むと使用メモリが増える場合があります。
+
+主なメモリ使用量は採用した候補数と世代数に依存します。展開幅 `beam_width` は 1 巡回で処理する親の数を制限します。親ごとの上限 K が正の場合は、最大 2K 件の子から重複を除いて上位 K 件を選ぶため、1 個の親の候補選択には `O(K)` の作業領域を使用します。世代ごとの上限 M は各キューで同時に保留する件数に適用します。
+
+### ログと探索履歴
+
+`verbose = true` を指定すると探索結果を標準エラー出力に記録します。
+テンプレート引数 `record_history = true` と出力先 `history_file` を指定すると、既存のビームサーチと同じ形式で探索履歴を JSON に出力します。履歴に操作と状態を記録するため、問題側に `Action::to_string() const` と `State::get_state_info() const` を実装します。
 
 ```cpp
 flying_squirrel::ChokudaiSearch<
     ScoreType, HashType, Action, State, INF, true> logged_search;
 auto result = logged_search.search(param, true, "chokudai_history.json");
 ```
+
+履歴を記録する場合は世代ごとに順序付き集合を保持し、各巡回で未展開の候補を展開順に出力します。生成した候補の情報も保存するため、履歴記録には追加の実行時間とメモリが必要です。`BeamParam` の `int` 型の集計値は型の最大値で飽和します。集計値は探索順や展開数の決定には使用しません。
 
 ## 検証
 
@@ -257,12 +249,52 @@ bash test/ahc/chokudai_search.sh
 CHOKUDAI_SANITIZE=1 bash test/ahc/chokudai_search.sh
 ```
 
-ランダムに生成したケースで独立した参照実装と結果を比較します。このほかに次の項目を確認します。
+ランダムに生成した入力で独立した参照実装と探索結果を比較します。巡回による解の改善・同じ状態の再展開・世代のスキップのほか、状態の差分更新、経路の復元、制限時間と巡回数の上限、履歴出力を確認します。
 
-- 巡回による解の改善
-- 重複した候補の再展開
-- 世代のスキップ
-- 差分更新
-- 経路の復元
-- 時間と巡回数の上限
-- 履歴の出力
+## 展開数・実行時間・ピークメモリの計測
+
+リポジトリのルートで次のコマンドを実行すると、スライドパズルと AHC064 の `State` を使用して両手法を比較できます。計測プログラムは既定で 1 回のウォームアップ後に 5 回計測し、次の値を出力します。
+
+| 出力項目 | 計測内容 |
+|---|---|
+| `ms` | 探索の実行時間 [ms] |
+| `expansions` | 展開した親の数 (`enumerate_actions` の呼び出し回数) |
+| `evaluations` | 評価した子の数 (`try_op` の呼び出し回数) |
+| `peak_rss_KiB` | Linux プロセスのピーク RSS [KiB] |
+| `score`, `path_hash` | 返した解のスコアと経路のハッシュ値 |
+
+```bash
+g++ -std=c++20 -O3 -DNDEBUG -march=native -I. test/ahc/chokudai_search_benchmark.cpp -o /tmp/chokudai-fixed
+g++ -std=c++20 -O3 -DNDEBUG -march=native -I. -DCHOKUDAI_BENCH_TURN test/ahc/chokudai_search_benchmark.cpp -o /tmp/chokudai-turn
+/tmp/chokudai-fixed chokudai 300 2 60 -1 < titan_cpplib/ahc/beam_search/test/in/0000.txt
+/tmp/chokudai-fixed beam     300 120 -1 -1 < titan_cpplib/ahc/beam_search/test/in/0000.txt
+/tmp/chokudai-turn chokudai 600 2 16 -1 < titan_cpplib/ahc/beam_search/test/inahc064/0000.txt
+/tmp/chokudai-turn beam     600 32 -1 -1 < titan_cpplib/ahc/beam_search/test/inahc064/0000.txt
+```
+
+引数は探索の種類、最大世代、展開幅、巡回数の上限、制限時間 [ms] の順に指定します。上記の設定では各世代で展開できる親の総数の上限を両手法でそろえています。
+
+同じ制限時間で展開数を比較するには、両方に `--window-ms 300` を指定します。計測開始から 300 ms が経過した後、最初に `enumerate_actions` を呼び出した時点で、その親を展開する前に計測を終了します。この条件で中断した場合、スコアと経路のハッシュ値には `-` を出力します。探索が先に終了した場合は `ms` で実行時間を確認できます。
+
+```bash
+/tmp/chokudai-turn chokudai 600 2 -1 300 --single --window-ms 300 --children 8 --pending 64 < titan_cpplib/ahc/beam_search/test/inahc064/0000.txt
+/tmp/chokudai-turn beam   600 160 -1 300 --single --window-ms 300 < titan_cpplib/ahc/beam_search/test/inahc064/0000.txt
+```
+
+`--single` はウォームアップを省略して 1 回だけ計測します。ピーク RSS はプロセスの開始以降の最大値なので、設定と試行ごとに新しいプロセスで実行します。巡回数を固定して同じ仕事量でメモリを比較する場合は `--window-ms` を省略し、展開数と評価数も確認します。
+
+### 300 ms での実測例
+
+いずれも入力 `0000` を使用しました。最大世代はスライドパズルが 300、AHC064 が 600 です。Chokudai Search の展開幅は両方とも 2 で、巡回数は無制限です。ビームサーチの幅はスライドパズルで 4096、AHC064 で 160 としました。
+
+GCC 15.2 の `-O3 -DNDEBUG -march=native` でビルドし、同じ論理 CPU に固定して設定ごとに別プロセスで 5 回計測しました。表は各指標の中央値です。親ごとの上限 K を指定した場合はスライドパズルで 2、AHC064 で 8 とし、世代ごとの上限 M を指定した場合は両方とも 64 としました。
+
+| 探索方法 | パズルの展開数 | 評価数 | RSS [MiB] | AHC064 の展開数 | 評価数 | RSS [MiB] |
+|---|---:|---:|---:|---:|---:|---:|
+| Chokudai Search (件数制限なし) | 178,251 | 474,686 | 76.0 | 10,062 | 533,206 | 88.9 |
+| 親ごとの上限 K のみ | 174,819 | 460,200 | 56.9 | 18,304 | 681,372 | 24.8 |
+| 世代ごとの上限 M のみ | 174,831 | 465,439 | 33.2 | 13,769 | 729,911 | 21.5 |
+| K と M を併用 | 163,798 | 430,774 | 28.9 | 22,735 | 795,792 | 10.5 |
+| ビームサーチ | 529,709 | 1,417,110 | 39.5 | 25,226 | 1,460,246 | 14.1 |
+
+別に AHC064 で巡回数を 16 に固定した計測では、件数制限なしの場合と M = 64 のみの場合で最終スコアはいずれも −2203 でした。K = 8 と M = 64 を併用した場合は −1453 でした。ターン指定型で K を指定すると、同じ親から異なる世代に到達する子もまとめて比較するため、展開数と最終スコアが変化することがあります。
