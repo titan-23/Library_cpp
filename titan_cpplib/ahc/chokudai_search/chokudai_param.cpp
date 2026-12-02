@@ -5,7 +5,8 @@
 namespace flying_squirrel {
 
 /// @brief BeamParam に巡回数と途中候補数の上限を追加する
-/// @note beam_width は 1 巡回に各世代で展開する親の数の上限 / time_limit は制限時間 [ms] で、負の値は無制限
+/// @note 各巡回で各世代から親を 1 個取り出し、その親の途中候補をスコア順に最大 beam_width 件追加する
+/// @note time_limit は制限時間 [ms] / 負の値は無制限
 /// @note ビーム幅の動的な調整とハッシュの破棄に関する設定は使用しない
 struct ChokudaiParam : BeamParam {
     using BeamParam::BeamParam;
@@ -13,7 +14,7 @@ struct ChokudaiParam : BeamParam {
     long long max_sweeps = -1;
     /// @brief 各世代で同時に保留する途中候補数の上限 / 0 は無制限、正の値ならスコアの小さい候補を優先する
     int max_pending_per_turn = 0;
-    /// @brief 1 回の展開で親から各世代のキューに渡す途中候補の総数の上限 / 0 は無制限
+    /// @brief 親ごとの追加上限をさらに制限する / 0 なら beam_width、正なら両者の小さい方を適用する
     int max_children_per_expand = 0;
 };
 

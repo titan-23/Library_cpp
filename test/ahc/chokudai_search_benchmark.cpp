@@ -15,22 +15,58 @@ using namespace beam_search;
 using BenchClock = chrono::steady_clock;
 struct EndOfWindow {};
 
+struct WindowBest {
+    ScoreType score = INF;
+    int turn = 0;
+    bool finished = false;
+
+    /// @brief 完成解を優先し、未完成なら最深世代で最小の評価値を記録する
+    void observe(ScoreType value, int generation, bool goal) {
+        const pair rank{goal, goal ? 0 : generation};
+        const pair best_rank{finished, finished ? 0 : turn};
+        if (rank > best_rank || (rank == best_rank && value < score)) {
+            score = value;
+            turn = generation;
+            finished = goal;
+        }
+    }
+};
+
 struct CountedState : State {
     static inline uint64_t evaluations = 0, expansions = 0;
     static inline bool timed = false;
     static inline BenchClock::time_point deadline;
+    static inline WindowBest window_best;
+    static inline int max_turn = 0;
+    mutable int parent_turn = 0;
 
-    template<class... Args>
-    void enumerate_actions(Args&&... args) const {
+    template<class First, class... Args>
+    void enumerate_actions(First&& first, Args&&... args) const {
         if (timed && BenchClock::now() >= deadline) throw EndOfWindow{};
+#ifdef CHOKUDAI_BENCH_TURN
+        parent_turn = std::max(0, first.target_turn);
+#else
+        parent_turn = first;
+#endif
         ++expansions;
-        State::enumerate_actions(std::forward<Args>(args)...);
+        State::enumerate_actions(std::forward<First>(first), std::forward<Args>(args)...);
     }
 
     template<class Threshold>
     auto try_op(Action& action, const Threshold& threshold) const {
         ++evaluations;
-        return State::try_op(action, threshold);
+        auto result = State::try_op(action, threshold);
+        if (timed && std::get<0>(result) < INF) {
+#ifdef CHOKUDAI_BENCH_TURN
+            const int generation = action.target_turn;
+#else
+            const int generation = parent_turn + 1;
+#endif
+            if (parent_turn < generation && generation <= max_turn) {
+                window_best.observe(std::get<0>(result), generation, std::get<2>(result));
+            }
+        }
+        return result;
     }
 };
 
@@ -66,10 +102,14 @@ void set_limits(Param& param, int limit, int children) {
 template<class Search>
 void measure(int turns, int width, long long sweeps, double time_ms, int limit, int children, bool single, int window_ms) {
     const auto seed = brnd;
-    cout << "ms\texpansions\tevaluations\tpeak_rss_KiB\tscore\tpath_hash\n";
+    cout << "ms\texpansions\tevaluations\tpeak_rss_KiB\tscore\tpath_hash";
+    if (window_ms > 0) cout << "\twindow_score\tscore_turn\tscore_kind";
+    cout << '\n';
     for (int run = 0; run < (single ? 1 : 6); ++run) {
         brnd = seed;
         CountedState::evaluations = CountedState::expansions = 0;
+        CountedState::window_best = {};
+        CountedState::max_turn = turns;
         flying_squirrel::ChokudaiParam param(turns, width, time_ms);
         param.max_sweeps = sweeps;
         set_limits(param, limit, children);
@@ -93,6 +133,14 @@ void measure(int turns, int width, long long sweeps, double time_ms, int limit, 
                  << '\t' << peak_rss_kib() << '\t';
             if (score) cout << *score << '\t' << path_hash;
             else cout << "-\t-";
+            if (window_ms > 0) {
+                const WindowBest& best = CountedState::window_best;
+                if (best.turn == 0) cout << "\t-\t-\tnone";
+                else {
+                    const char* kind = best.finished ? "finished" : (best.turn == turns ? "max_turn" : "partial");
+                    cout << '\t' << best.score << '\t' << best.turn << '\t' << kind;
+                }
+            }
             cout << '\n';
         }
     }

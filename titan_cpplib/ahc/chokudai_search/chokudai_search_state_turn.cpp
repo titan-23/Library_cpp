@@ -113,12 +113,12 @@ public:
     }
 };
 
-/// @brief 最大世代と展開幅を指定して時間制限のない探索設定を返す
+/// @brief 最大世代と親ごとの子の上限を指定して時間制限のない探索設定を返す
 flying_squirrel::ChokudaiParam gen_param(int max_turn, int beam_width) {
     return {max_turn, beam_width, -1};
 }
 
-/// @brief 最大世代・展開幅・制限時間 [ms] を指定した探索設定を返す / 制限時間が負なら無制限
+/// @brief 最大世代・親ごとの子の上限・制限時間 [ms] を指定した探索設定を返す / 制限時間が負なら無制限
 flying_squirrel::ChokudaiParam gen_param(int max_turn, int beam_width, double time_limit) {
     return {max_turn, beam_width, time_limit};
 }

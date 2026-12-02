@@ -42,7 +42,7 @@ struct Edge {
 struct Scenario {
     string name;
     int max_turn = 5;
-    int width = 1;
+    int width = 2;
     long long sweeps = -1;
     double time_limit = -1;
     vector<vector<int>> outgoing{{}};
@@ -241,41 +241,54 @@ Expected oracle(const Scenario &scenario) {
         }
         ++sweeps;
         for (int turn = 0; turn < scenario.max_turn; ++turn) {
-            for (int count = 0; count < scenario.width; ++count) {
-                int selected = -1;
-                for (int i = 0; i < (int)all.size(); ++i) {
-                    if (!all[i].pending || all[i].turn != turn) continue;
-                    if (selected == -1 || all[i].score < all[selected].score) selected = i;
-                }
-                if (selected == -1) break;
-                all[selected].pending = false;
-                Candidate parent = all[selected];
-                result.expanded.push_back(parent.node);
-                for (int edge_id : scenario.outgoing[parent.node]) {
-                    const Edge &edge = scenario.edges[edge_id];
-                    if (edge.score >= INF || edge.target_turn <= turn || edge.target_turn > scenario.max_turn)
-                        continue;
-                    if (edge.finished || edge.target_turn == scenario.max_turn) {
-                        vector<int> path = parent.path;
-                        path.push_back(edge_id);
-                        all.push_back({edge.to, edge.target_turn, edge.score, edge.hash, move(path),
-                                       edge.finished, false});
-                        result.turns_done = max(result.turns_done, edge.target_turn);
-                        continue;
-                    }
-                    auto key = make_pair(edge.target_turn, edge.hash);
-                    auto previous = best_score.find(key);
-                    if (previous != best_score.end() && previous->second <= edge.score) continue;
-                    best_score[key] = edge.score;
-                    for (Candidate &old : all) {
-                        if (old.turn == edge.target_turn && old.hash == edge.hash) old.pending = false;
-                    }
+            int selected = -1;
+            for (int i = 0; i < (int)all.size(); ++i) {
+                if (!all[i].pending || all[i].turn != turn) continue;
+                if (selected == -1 || all[i].score < all[selected].score) selected = i;
+            }
+            if (selected == -1) continue;
+            all[selected].pending = false;
+            const Candidate parent = all[selected];
+            result.expanded.push_back(parent.node);
+            map<pair<int, uint64_t>, int> best_child;
+            for (int edge_id : scenario.outgoing[parent.node]) {
+                const Edge &edge = scenario.edges[edge_id];
+                if (edge.score >= INF || edge.target_turn <= turn || edge.target_turn > scenario.max_turn)
+                    continue;
+                result.turns_done = max(result.turns_done, edge.target_turn);
+                if (edge.finished || edge.target_turn == scenario.max_turn) {
                     vector<int> path = parent.path;
                     path.push_back(edge_id);
-                    all.push_back({edge.to, edge.target_turn, edge.score, edge.hash, move(path), edge.finished,
-                                   !edge.finished && edge.target_turn < scenario.max_turn});
-                    result.turns_done = max(result.turns_done, edge.target_turn);
+                    all.push_back({edge.to, edge.target_turn, edge.score, edge.hash, move(path),
+                                   edge.finished, false});
+                    continue;
                 }
+                auto key = make_pair(edge.target_turn, edge.hash);
+                auto previous = best_score.find(key);
+                if (previous != best_score.end() && previous->second <= edge.score) continue;
+                auto [it, inserted] = best_child.emplace(key, edge_id);
+                if (!inserted && edge.score < scenario.edges[it->second].score) it->second = edge_id;
+            }
+            vector<int> ranked;
+            for (int edge_id : scenario.outgoing[parent.node]) {
+                const Edge &edge = scenario.edges[edge_id];
+                auto it = best_child.find({edge.target_turn, edge.hash});
+                if (it != best_child.end() && it->second == edge_id) ranked.push_back(edge_id);
+            }
+            stable_sort(ranked.begin(), ranked.end(), [&](int a, int b) {
+                return scenario.edges[a].score < scenario.edges[b].score;
+            });
+            if (ranked.size() > size_t(scenario.width)) ranked.resize(scenario.width);
+            for (int edge_id : scenario.outgoing[parent.node]) {
+                if (find(ranked.begin(), ranked.end(), edge_id) == ranked.end()) continue;
+                const Edge &edge = scenario.edges[edge_id];
+                best_score[{edge.target_turn, edge.hash}] = edge.score;
+                for (Candidate &old : all) {
+                    if (old.turn == edge.target_turn && old.hash == edge.hash) old.pending = false;
+                }
+                vector<int> path = parent.path;
+                path.push_back(edge_id);
+                all.push_back({edge.to, edge.target_turn, edge.score, edge.hash, move(path), false, true});
             }
         }
     }
@@ -352,7 +365,7 @@ vector<Scenario> examples() {
     persistent.name = "one sweep expands the root and every reachable generation";
     persistent.sweeps = 1;
     cases.push_back(persistent);
-    persistent.name = "two sweeps preserve candidates below the expansion width";
+    persistent.name = "the second sweep expands the retained sibling";
     persistent.sweeps = 2;
     cases.push_back(persistent);
 
@@ -544,7 +557,7 @@ int main(int argc, char **argv) {
         runtime = &local;
         flying_squirrel::BeamParam base(5, 1, -1);
         auto result = fixed.search(base);
-        require(result.status == BeamStatus::Finished && result.score == -100,
+        require(result.status == BeamStatus::Finished && result.score == 100,
                 "BeamParam compatibility overload mismatch");
         cout << "ChokudaiSearch tests passed (" << random_cases << " random cases per mode)\n";
     } catch (const exception &error) {
