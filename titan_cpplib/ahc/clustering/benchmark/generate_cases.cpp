@@ -1,5 +1,7 @@
 /// https://github.com/titan-23/Library_cpp/blob/main/titan_cpplib/ahc/clustering/benchmark/generate_cases.cpp
 #include <algorithm>
+#include <charconv>
+#include <string_view>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -23,7 +25,8 @@ enum class Family {
     elongated,
     imbalanced,
     outliers,
-    duplicates
+    duplicates,
+    rare_isolated
 };
 
 enum class SizeCondition {
@@ -73,6 +76,11 @@ private:
 vector<int> make_sizes(const CaseSpec& spec) {
     vector<int> sizes(spec.cluster_count, 1);
     int remaining = spec.point_count - spec.cluster_count;
+    if (spec.family == Family::rare_isolated) {
+        int large = (spec.cluster_count + 1) / 2;
+        for (int i = 0; i < remaining; ++i) ++sizes[i % large];
+        return sizes;
+    }
     if (spec.family != Family::imbalanced) {
         for (int i = 0; i < remaining; ++i) ++sizes[i % spec.cluster_count];
         return sizes;
@@ -97,6 +105,7 @@ vector<vector<double>> make_centers(const CaseSpec& spec) {
     double neighbor_distance = spec.family == Family::separated ? 9 : 2.2;
     if (spec.family == Family::outliers) neighbor_distance = 4;
     if (spec.family == Family::duplicates) neighbor_distance = 3;
+    if (spec.family == Family::rare_isolated) neighbor_distance = 40;
     double radius = max(neighbor_distance, neighbor_distance * spec.cluster_count / (2 * pi));
     vector<vector<double>> centers(spec.cluster_count, vector<double>(spec.dimension));
     for (int cluster = 0; cluster < spec.cluster_count; ++cluster) {
@@ -168,8 +177,8 @@ ClusteringBenchmarkCase make_case(const CaseSpec& spec) {
 
 // クラスタを埋め込まず、一様分布の点で問題を作成する
 // 個数に制約のない問題のうち、n が小さいものか k が大きいものに使用する
-ClusteringBenchmarkCase make_uniform_case(int point_count, int dimension, int cluster_count) {
-    uint32_t seed = uint32_t(point_count * 31 + dimension * 17 + cluster_count);
+ClusteringBenchmarkCase make_uniform_case(int point_count, int dimension, int cluster_count, uint32_t seed_offset) {
+    uint32_t seed = uint32_t(point_count * 31 + dimension * 17 + cluster_count) + seed_offset;
     Random random(seed);
     ClusteringBenchmarkCase problem;
     problem.name = "uniform_" + to_string(point_count) + "_" + to_string(dimension) + "_" + to_string(cluster_count) + "_free";
@@ -185,13 +194,20 @@ ClusteringBenchmarkCase make_uniform_case(int point_count, int dimension, int cl
 
 int main(int argc, char** argv) {
     try {
-        if (argc != 2) {
-            cerr << "usage: generate_cases OUTPUT_DIRECTORY\n";
+        if (argc < 2 || argc > 3) {
+            cerr << "usage: generate_cases OUTPUT_DIRECTORY [SEED_OFFSET]\n";
             return 1;
+        }
+        uint32_t seed_offset = 0;
+        if (argc == 3) {
+            string_view value(argv[2]);
+            auto [end, error] = from_chars(value.data(), value.data() + value.size(), seed_offset);
+            if (error != errc{} || end != value.data() + value.size()) throw invalid_argument("invalid seed offset");
         }
         filesystem::path output_directory = argv[1];
         filesystem::create_directories(output_directory);
         vector<CaseSpec> specs = {
+            {"rare_isolated_4000_2_16_free", 4000, 2, 16, Family::rare_isolated, SizeCondition::free, 1029},
             {"separated_1000_2_8_free", 1000, 2, 8, Family::separated, SizeCondition::free, 1001},
             {"overlapping_5000_2_16_free", 5000, 2, 16, Family::overlapping, SizeCondition::free, 1002},
             {"elongated_5000_2_12_free", 5000, 2, 12, Family::elongated, SizeCondition::free, 1003},
@@ -222,9 +238,12 @@ int main(int argc, char** argv) {
             {"outliers_12000_8_240_exact", 12000, 8, 240, Family::outliers, SizeCondition::exact, 1028}
         };
         vector<ClusteringBenchmarkCase> problems;
-        for (const auto& spec : specs) problems.push_back(make_case(spec));
+        for (auto spec : specs) {
+            spec.seed += seed_offset;
+            problems.push_back(make_case(spec));
+        }
         for (auto [n, d, k] : {array{200, 2, 20}, array{10000, 2, 100}, array{5000, 2, 500}, array{5000, 16, 64}}) {
-            problems.push_back(make_uniform_case(n, d, k));
+            problems.push_back(make_uniform_case(n, d, k, seed_offset));
         }
         for (const auto& problem : problems) {
             filesystem::path path = output_directory / (problem.name + ".tcb");

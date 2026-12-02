@@ -11,6 +11,8 @@
 #include <utility>
 #include <vector>
 #include "titan_cpplib/ahc/clustering/kmeans.cpp"
+#include "titan_cpplib/ahc/clustering/detail/center_grid_2d.cpp"
+#include "titan_cpplib/ahc/clustering/detail/center_box_tree.cpp"
 using namespace std;
 namespace titan23 {
 namespace kmeans_detail {
@@ -32,17 +34,75 @@ inline pair<int, double> nearest_squared(const double* point, const Columns& cen
     auto best = S::set1(numeric_limits<double>::infinity());
     auto best_index = S::iset1(-1), index = S::iota();
     const auto step = S::iset1(S::LANES);
-    for (int j = 0; j < centers.stride; j += S::LANES) {
-        const auto value = centers.squared(point, j);
+    auto update = [&](auto value) {
         const auto better = S::lt(value, best);
         best = S::select(better, value, best);
         best_index = S::iselect(better, index, best_index);
         index = S::iadd(index, step);
+    };
+    int offset = 0;
+    // 同じ点の座標を 2 組の SIMD レーンで共有し、距離の加算を独立に進める。
+    if (centers.d >= 4) {
+        for (; offset <= centers.stride - 2 * S::LANES; offset += 2 * S::LANES) {
+            auto first = S::set1(0), second = S::set1(0);
+            for (int a = 0; a < centers.d; ++a) {
+                const double* row = centers.data.data() + (size_t)a * centers.stride + offset;
+                const auto coordinate = S::set1(point[a]);
+                const auto x = S::sub(coordinate, S::loadu(row));
+                const auto y = S::sub(coordinate, S::loadu(row + S::LANES));
+                first = S::add(first, S::mul_rounded(x, x));
+                second = S::add(second, S::mul_rounded(y, y));
+            }
+            update(first);
+            update(second);
+        }
     }
+    for (; offset < centers.stride; offset += S::LANES) update(centers.squared(point, offset));
     const auto [value, j] = S::argmin(best, best_index);
     // どの中心との距離も +inf の場合は、逐次の探索と同じく番号 0 を返す
     if (j < 0) return {0, numeric_limits<double>::infinity()};
     return {(int)j, value};
+}
+
+template <int P, bool Weighted = false>
+void nearest_squared_batch(const double* const (&points)[P], const Columns& centers, int (&chosen)[P],
+                           double (&distances)[P], const double* weights = nullptr, const int* exclude = nullptr) {
+    using S = Columns::S;
+    typename S::Vec best[P], sum[P];
+    typename S::IVec ids[P];
+    auto index = S::iota();
+    for (int t = 0; t < P; ++t) {
+        best[t] = S::set1(numeric_limits<double>::infinity());
+        ids[t] = S::iset1(-1);
+    }
+    for (int c = 0; c < centers.stride; c += S::LANES) {
+        for (int t = 0; t < P; ++t)
+            sum[t] = S::set1(0);
+        for (int a = 0; a < centers.d; ++a) {
+            auto v = S::loadu(centers.data.data() + (size_t)a * centers.stride + c);
+            for (int t = 0; t < P; ++t) {
+                auto dx = S::sub(S::set1(points[t][a]), v);
+                sum[t] = S::add(sum[t], S::mul_rounded(dx, dx));
+            }
+        }
+        for (int t = 0; t < P; ++t) {
+            auto value = sum[t];
+            if constexpr (Weighted) {
+                value = S::mul_rounded(value, S::loadu(weights + c));
+                value =
+                    S::select(S::ieq(index, S::iset1(exclude[t])), S::set1(numeric_limits<double>::infinity()), value);
+            }
+            auto better = S::lt(value, best[t]);
+            best[t] = S::select(better, value, best[t]);
+            ids[t] = S::iselect(better, index, ids[t]);
+        }
+        index = S::iadd(index, S::iset1(S::LANES));
+    }
+    for (int t = 0; t < P; ++t) {
+        auto [cost, id] = S::argmin(best[t], ids[t]);
+        chosen[t] = id < 0 ? 0 : (int)id;
+        distances[t] = cost;
+    }
 }
 
 // nearest_two を距離 sqrt(二乗距離) で呼び出した場合と同じ結果を返す
@@ -51,47 +111,58 @@ inline void nearest_two_euclidean(const double* point, const Columns& centers, i
     using S = Columns::S;
     constexpr int L = S::LANES;
     const double inf = numeric_limits<double>::infinity();
-    // 要素ごとに、担当する中心のうち距離が最小のものと 2 番目のものを保持する
-    // second_sq は 2 番目の二乗距離である
-    auto first = S::set1(inf), second = S::set1(inf), first_sq = S::set1(inf), second_sq = S::set1(inf);
-    auto first_index = S::iset1(-1), index = S::iota();
-    const auto step = S::iset1(L), start_index = S::iset1(start);
-    const auto infinity = S::set1(inf);
+    auto first = S::set1(inf), second = S::set1(inf);
+    auto index = S::iota(), id = S::iset1(-1);
+    const auto excluded = S::iset1(start);
     for (int j = 0; j < centers.stride; j += L) {
-        auto sq = S::select(S::ieq(index, start_index), infinity, centers.squared(point, j));
-        // 二乗距離が 2 番目の二乗距離以上の場合は、平方根も 2 番目の距離以上であるため何も変化しない
-        if (S::any(S::lt(sq, second_sq))) {
-            const auto x = S::sqrt(sq);
-            const auto m1 = S::lt(x, first), m2 = S::lt(x, second);
-            second = S::select(m1, first, S::select(m2, x, second));
-            second_sq = S::select(m1, first_sq, S::select(m2, sq, second_sq));
-            first = S::select(m1, x, first);
-            first_sq = S::select(m1, sq, first_sq);
-            first_index = S::iselect(m1, index, first_index);
-        }
-        index = S::iadd(index, step);
+        auto v = centers.squared(point, j);
+        if (j <= start && start < j + L)
+            v = S::select(S::ieq(index, excluded), S::set1(inf), v);
+        auto wins = S::lt(v, first);
+        second = S::select(wins, first, S::select(S::lt(v, second), v, second));
+        first = S::select(wins, v, first);
+        id = S::iselect(wins, index, id);
+        index = S::iadd(index, S::iset1(L));
     }
-    alignas(32) double f[L], s[L];
-    alignas(32) typename S::Idx fi[L];
-    S::storeu(f, first), S::storeu(s, second), S::istoreu(fi, first_index);
-    // start、番号の小さい順に並べた各要素の最小、各要素の 2 番目という順に、逐次の nearest_two と同じ規則で併合する
-    int order[L];
-    for (int i = 0; i < L; ++i) order[i] = i;
-    sort(order, order + L, [&](int a, int b) { return fi[a] < fi[b]; });
-    best = start;
-    best_distance = start_distance;
-    second_distance = inf;
-    for (int i : order) {
-        if (fi[i] < 0) continue;
-        if (f[i] < best_distance) {
-            second_distance = best_distance;
-            best_distance = f[i];
-            best = (int)fi[i];
-        } else if (f[i] < second_distance) {
-            second_distance = f[i];
+    double f[L], s[L];
+    typename S::Idx ids[L];
+    S::storeu(f, first);
+    S::storeu(s, second);
+    S::istoreu(ids, id);
+    double sq = inf, sq2 = inf;
+    int winner = -1;
+    for (int i = 0; i < L; ++i)
+        if (ids[i] >= 0) {
+            if (f[i] < sq || (f[i] == sq && ids[i] < winner)) {
+                sq2 = sq;
+                sq = f[i];
+                winner = ids[i];
+            } else
+                sq2 = min(sq2, f[i]);
+        }
+    for (double v : s)
+        sq2 = min(sq2, v);
+    double nearest = sqrt(sq);
+    if (nearest >= start_distance) {
+        best = start;
+        best_distance = start_distance;
+        second_distance = nearest;
+        return;
+    }
+    best = winner;
+    best_distance = nearest;
+    second_distance = min(start_distance, sqrt(sq2));
+    if (best_distance == second_distance) {
+        // 平方根を丸めると異なる二乗距離が同値になる場合もある。最小番号を優先する。
+        for (int j = 0; j < winner; j += L) {
+            S::storeu(f, centers.squared(point, j));
+            for (int l = 0; l < min(L, winner - j); ++l)
+                if (j + l != start && sqrt(f[l]) == nearest) {
+                    best = j + l;
+                    return;
+                }
         }
     }
-    for (int i = 0; i < L; ++i) if (s[i] < second_distance) second_distance = s[i];
 }
 
 // nextafter(x, +inf) と同じ値を返す
@@ -158,17 +229,66 @@ class NearestTwo {
     const vector<Center>& centers;
     MetricFn& metric;
     Columns columns;
+    CenterGrid2D spatial;
+    CenterBoxTree indexed_tree;
+    bool use_tree = false;
+    bool indexed = false;
     vector<double> point_buffer;
 
 public:
     NearestTwo(const vector<Center>& centers, MetricFn& metric) : centers(centers), metric(metric) {
-        if constexpr (EUCLIDEAN) columns.assign(centers);
+        if constexpr (EUCLIDEAN) {
+            indexed = centers[0].size() == 2 && centers.size() >= 96;
+            use_tree = (centers[0].size() == 3 || centers[0].size() == 4) &&
+                       centers.size() >= (Columns::S::LANES >= 4 ? 512u : 256u);
+            if (use_tree)
+                indexed_tree.assign(centers);
+            else if (indexed)
+                spatial.assign(centers);
+            else
+                columns.assign(centers);
+        }
+    }
+
+    bool separation(vector<Distance>& separation) {
+        if constexpr (EUCLIDEAN)
+            if (use_tree) {
+                separation.resize(centers.size());
+                for (int c = 0; c < (int)centers.size(); ++c) {
+                    double r =
+                        indexed_tree.separation(point_coordinates(centers[c], centers[0].size(), point_buffer), c) * .5;
+                    separation[c] =
+                        r > 0 && isfinite(r)
+                            ? next_down_positive(r * (1 - 16 * centers[0].size() * numeric_limits<double>::epsilon()))
+                            : r;
+                }
+                return true;
+            }
+        if constexpr (EUCLIDEAN)
+            if (indexed) {
+                separation.resize(centers.size());
+                for (int c = 0; c < (int)centers.size(); ++c) {
+                    double v = spatial.nearest_other_distance(double(centers[c][0]), double(centers[c][1]), c,
+                                                              [&](int j) { return metric(centers[c], centers[j]); });
+                    v *= 0.5;
+                    separation[c] = v > 0 && isfinite(v) ? next_down_positive(v) : v;
+                }
+                return true;
+            }
+        return false;
     }
 
     void operator()(const Point& point, int start, Distance start_distance, int& best, Distance& best_distance, Distance& second_distance) {
         if constexpr (EUCLIDEAN) {
-            load_point(point, columns.d, point_buffer);
-            nearest_two_euclidean(point_buffer.data(), columns, start, start_distance, best, best_distance, second_distance);
+            const double* coords = point_coordinates(point, centers[0].size(), point_buffer);
+            if (use_tree &&
+                indexed_tree.nearest_two(coords, start, start_distance, best, best_distance, second_distance))
+                return;
+            if (indexed && spatial.nearest_two(coords, start, start_distance, best, best_distance, second_distance))
+                return;
+            if (columns.k == 0)
+                columns.assign(centers);
+            nearest_two_euclidean(coords, columns, start, start_distance, best, best_distance, second_distance);
         } else {
             nearest_two(point, centers, start, start_distance, best, best_distance, second_distance, metric);
         }
@@ -217,8 +337,9 @@ bool assign_hamerly(const vector<Point>& points, const vector<Center>& centers, 
                     vector<int>& counts, vector<Distance>& upper, vector<Distance>& lower,
                     vector<Distance>& separation, MetricFn& metric) {
     int n = points.size();
-    calculate_separation<Distance>(centers, separation, metric);
     NearestTwo<Distance, Point, Center, MetricFn> nearest(centers, metric);
+    if (!nearest.separation(separation))
+        calculate_separation<Distance>(centers, separation, metric);
     bool changed = false;
     for (int i = 0; i < n; ++i) {
         int assigned = labels[i];
@@ -274,8 +395,8 @@ void update_hamerly_bounds(const vector<Point>& points, const vector<int>& label
     }
 }
 
-template <class Point, class Center, class CostFn, class MetricFn, class CenterFn>
-auto run_hamerly(const vector<Point>& points, vector<Center> centers, CostFn& cost, MetricFn& metric, CenterFn& center_of, int max_iterations) {
+template <class Point, class Center, class CostFn, class MetricFn, class CenterFn, class Stop = NeverStop>
+auto run_hamerly(const vector<Point>& points, vector<Center> centers, CostFn& cost, MetricFn& metric, CenterFn& center_of, int max_iterations, Stop stop = {}) {
     using Cost = remove_cvref_t<invoke_result_t<CostFn&, const Point&, const Center&>>;
     using PointDistance = remove_cvref_t<invoke_result_t<MetricFn&, const Point&, const Center&>>;
     using CenterDistance = remove_cvref_t<invoke_result_t<MetricFn&, const Center&, const Center&>>;
@@ -290,7 +411,7 @@ auto run_hamerly(const vector<Point>& points, vector<Center> centers, CostFn& co
     new_centers.reserve(cluster_count);
     int iterations = 0;
     bool converged = false, first = true;
-    while (iterations < max_iterations) {
+    while (iterations < max_iterations && (first || !stop())) {
         bool changed = true;
         if (first) assign_all_metric<Distance>(points, centers, labels, counts, upper, lower, metric);
         else {

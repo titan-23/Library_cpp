@@ -2,8 +2,11 @@
 #pragma once
 #include <algorithm>
 #include <cstddef>
+#include <concepts>
+#include <ranges>
 #include <cstdint>
 #include <limits>
+#include <functional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -11,6 +14,7 @@
 #include <utility>
 #include <vector>
 #include "titan_cpplib/alg/random.cpp"
+#include "titan_cpplib/ahc/clustering/detail/kmeans_seeding.cpp"
 #include "titan_cpplib/others/simd_int.cpp"
 using namespace std;
 namespace titan23 {
@@ -57,18 +61,29 @@ public:
     int k = 0, d = 0, stride = 0;
     vector<double> data;
 
-    template <class Item>
-    void assign(const vector<Item>& items) {
+    template <class Item, class Index = identity> void assign(const vector<Item>& items, Index source = {}) {
         k = items.size();
         d = items[0].size();
-        stride = (k + S::LANES - 1) / S::LANES * S::LANES;
+        const size_t padded = (items.size() + S::LANES - 1) / S::LANES * S::LANES;
+        if (padded > (size_t)numeric_limits<int>::max() || items[0].size() > data.max_size() / padded)
+            throw length_error("kmeans: SIMD coordinate table too large");
+        stride = (int)padded;
         data.assign((size_t)d * stride, numeric_limits<double>::infinity());
-        for (int j = 0; j < k; ++j) for (int a = 0; a < d; ++a) data[(size_t)a * stride + j] = double(items[j][a]);
+        for (int j = 0; j < k; ++j) {
+            const auto& item = items[source(j)];
+            for (int a = 0; a < d; ++a)
+                data[(size_t)a * stride + j] = double(item[a]);
+        }
     }
 
     // 要素 j, ..., j + LANES - 1 との二乗距離を返す
     // 軸の順に加算するため、逐次の計算と同じ値になる
     typename S::Vec squared(const double* point, int j) const {
+        if (d == 2) {
+            const auto dx = S::sub(S::set1(point[0]), S::loadu(data.data() + j));
+            const auto dy = S::sub(S::set1(point[1]), S::loadu(data.data() + stride + j));
+            return S::add(S::mul_rounded(dx, dx), S::mul_rounded(dy, dy));
+        }
         auto acc = S::set1(0);
         for (int a = 0; a < d; ++a) {
             const auto diff = S::sub(S::set1(point[a]), S::loadu(data.data() + (size_t)a * stride + j));
@@ -79,15 +94,21 @@ public:
 };
 
 template <class Point>
-void load_point(const Point& point, int d, vector<double>& out) {
-    out.resize(d);
-    for (int a = 0; a < d; ++a) out[a] = double(point[a]);
+const double* point_coordinates(const Point& point, int d, vector<double>& buffer) {
+    if constexpr (ranges::contiguous_range<const Point> &&
+                  requires { { ranges::data(point) } -> convertible_to<const double*>; }) {
+        return ranges::data(point);
+    } else {
+        buffer.resize(d);
+        for (int a = 0; a < d; ++a) buffer[a] = double(point[a]);
+        return buffer.data();
+    }
 }
 
 // クラスタ j の点の番号を members[offsets[j] .. offsets[j + 1]) に番号の昇順で格納する
 inline void build_members(const vector<int>& labels, const vector<int>& counts, vector<int>& offsets, vector<int>& members, vector<int>& cursor) {
     int n = labels.size(), cluster_count = counts.size();
-    offsets.resize(cluster_count + 1);
+    offsets.resize((size_t)cluster_count + 1);
     offsets[0] = 0;
     for (int j = 0; j < cluster_count; ++j) offsets[j + 1] = offsets[j] + counts[j];
     cursor.resize(cluster_count);
@@ -99,23 +120,43 @@ inline void build_members(const vector<int>& labels, const vector<int>& counts, 
 // 空のクラスタに、2 点以上のクラスタの点のうちコストが最大の点を移動する
 template <class Cost>
 bool repair_empty_clusters(vector<int>& labels, vector<int>& counts, const vector<Cost>& assigned_cost) {
-    bool repaired = false;
-    int cluster_count = counts.size();
-    for (int empty = 0; empty < cluster_count; ++empty) {
-        if (counts[empty] != 0) continue;
-        int selected = -1;
+    const int k = counts.size();
+    int empties = count(counts.begin(), counts.end(), 0);
+    if (empties == 0) return false;
+    auto earlier = [&](int i, int j) {
+        if (assigned_cost[j] < assigned_cost[i]) return true;
+        if (assigned_cost[i] < assigned_cost[j]) return false;
+        return i < j;
+    };
+    // 各組で最後まで残る 1 点を予約すれば、それ以外の点を全体の優先順で取り出せる。
+    vector<int> donors;
+    if (empties >= 4) {
+        vector<int> reserved(k, -1);
         for (int i = 0; i < (int)labels.size(); ++i) {
-            if (counts[labels[i]] < 2) continue;
-            if (selected == -1 || assigned_cost[selected] < assigned_cost[i]) selected = i;
+            int& last = reserved[labels[i]];
+            if (last == -1 || earlier(last, i)) last = i;
         }
-        if (selected == -1) throw logic_error("kmeans: empty cluster cannot be repaired");
-        int old = labels[selected];
-        labels[selected] = empty;
-        --counts[old];
-        ++counts[empty];
-        repaired = true;
+        donors.reserve(labels.size() - k + empties);
+        for (int i = 0; i < (int)labels.size(); ++i) if (reserved[labels[i]] != i) donors.push_back(i);
+        if ((int)donors.size() < empties) throw logic_error("kmeans: empty cluster cannot be repaired");
+        if (empties < (int)donors.size()) nth_element(donors.begin(), donors.begin() + empties, donors.end(), earlier);
+        sort(donors.begin(), donors.begin() + empties, earlier);
     }
-    return repaired;
+    int next = 0;
+    for (int empty = 0; empty < k; ++empty) if (counts[empty] == 0) {
+        int selected = -1;
+        if (!donors.empty()) selected = donors[next++];
+        else {
+            for (int i = 0; i < (int)labels.size(); ++i) if (counts[labels[i]] > 1) {
+                if (selected == -1 || assigned_cost[selected] < assigned_cost[i]) selected = i;
+            }
+            if (selected == -1) throw logic_error("kmeans: empty cluster cannot be repaired");
+        }
+        --counts[labels[selected]];
+        labels[selected] = empty;
+        ++counts[empty];
+    }
+    return true;
 }
 
 template <class Point, class Center, class CostFn>
@@ -224,77 +265,193 @@ auto run_lloyd(const vector<Point>& points, vector<Center> centers, CostFn& cost
     return KMeansResult<Center, Cost>{move(labels), move(centers), move(counts), move(total_cost), iterations, converged};
 }
 
-// K-means++ で初期の中心を選ぶ
-template <class Point, class Center, class CostFn, class CenterFn>
-vector<Center> initialize_kmeans_pp(const vector<Point>& points, int cluster_count, CostFn& cost, CenterFn& center_of, uint32_t seed) {
+struct NeverStop {
+    constexpr bool operator()() const { return false; }
+};
+
+// 同じ中心と複数点の距離をまとめて計算し、最近距離と D² の区間和を同じ走査で更新する。
+template <class Point, class CenterFn, class Stop>
+vector<vector<double>> seed_dense(const vector<Point>& points, int k, CenterFn& center_of, uint32_t seed, Stop stop,
+                                  int trials, int sample_size) {
+    using S = Columns::S;
+    constexpr int block = 128, unroll = 4, lanes = S::LANES;
+    int n = points.size();
+    Columns coordinates;
+    coordinates.assign(points);
+    int chunks = (n - 1) / block + 1;
+    vector<double> weights(coordinates.stride, numeric_limits<double>::infinity());
+    vector<long double> sums(chunks);
+    vector<unsigned char> selected(n);
+    vector<vector<double>> centers;
+    centers.reserve(k);
+    Random random(seed);
+    int chosen = random.randrange(n);
+    for (int s = 0; s < k; ++s) {
+        if (stop())
+            return {};
+        selected[chosen] = 1;
+        weights[chosen] = 0;
+        centers.push_back(center_of(points, span<const int>(&chosen, 1)));
+        if (s + 1 == k)
+            break;
+        const auto& center = centers.back();
+        long double total = 0;
+        for (int chunk = 0; chunk < chunks; ++chunk) {
+            if ((chunk & 31) == 0 && stop())
+                return {};
+            int begin = chunk * block, end = begin + min(block, n - begin), j = begin;
+            auto vsum = S::set1(0);
+            for (; j <= end - unroll * lanes; j += unroll * lanes) {
+                typename S::Vec acc[unroll];
+                for (auto& a : acc)
+                    a = S::set1(0);
+                for (int axis = 0; axis < coordinates.d; ++axis) {
+                    const double* row = coordinates.data.data() + (size_t)axis * coordinates.stride + j;
+                    auto v = S::set1(center[axis]);
+                    for (int u = 0; u < unroll; ++u) {
+                        auto dx = S::sub(S::loadu(row + u * lanes), v);
+                        acc[u] = S::add(acc[u], S::mul_rounded(dx, dx));
+                    }
+                }
+                for (int u = 0; u < unroll; ++u) {
+                    double* w = weights.data() + j + u * lanes;
+                    auto previous = S::loadu(w);
+                    auto value = S::select(S::lt(acc[u], previous), acc[u], previous);
+                    S::storeu(w, value);
+                    vsum = S::add(vsum, value);
+                }
+            }
+            for (; j <= end - lanes; j += lanes) {
+                auto v = coordinates.squared(center.data(), j), previous = S::loadu(weights.data() + j);
+                v = S::select(S::lt(v, previous), v, previous);
+                S::storeu(weights.data() + j, v);
+                vsum = S::add(vsum, v);
+            }
+            double partial[lanes];
+            S::storeu(partial, vsum);
+            long double weight = accumulate(partial, partial + lanes, 0.0L);
+            if (j < end) {
+                auto v = coordinates.squared(center.data(), j), previous = S::loadu(weights.data() + j);
+                S::storeu(weights.data() + j, S::select(S::lt(v, previous), v, previous));
+                for (; j < end; ++j)
+                    weight += weights[j];
+            }
+            if (!isfinite(weight))
+                weight = accumulate(weights.begin() + begin, weights.begin() + end, 0.0L);
+            sums[chunk] = weight;
+            total += weight;
+        }
+        long double divisor = 1;
+        if (!isfinite(total)) {
+            divisor = *max_element(weights.begin(), weights.begin() + n);
+            if (!isfinite(divisor))
+                throw overflow_error("K-means++: nonfinite weight");
+            fill(sums.begin(), sums.end(), 0);
+            for (int i = 0; i < n; ++i)
+                sums[i / block] += weights[i] / divisor;
+            total = accumulate(sums.begin(), sums.end(), 0.0L);
+        }
+        if (total == 0) {
+            int count = centers.size();
+            if (!draw_zero_weight_points(selected, n - count, k - count, random, stop, [&](int id) {
+                    centers.push_back(center_of(points, span<const int>(&id, 1)));
+                }))
+                return {};
+            break;
+        }
+        vector<long double> cdf;
+        if (trials > 1) {
+            cdf.resize(chunks);
+            partial_sum(sums.begin(), sums.end(), cdf.begin());
+        }
+        auto draw = [&] {
+            long double target = random_unit(random) * total;
+            int candidate = 0;
+            if (!cdf.empty()) {
+                auto it = upper_bound(cdf.begin(), cdf.end(), target);
+                candidate = it == cdf.end() ? chunks - 1 : int(it - cdf.begin());
+                while (candidate && sums[candidate] == 0)
+                    --candidate;
+                if (candidate)
+                    target -= cdf[candidate - 1];
+            } else {
+                candidate = -1;
+                bool found = false;
+                for (int c = 0; c < chunks; ++c)
+                    if (sums[c] > 0) {
+                        candidate = c;
+                        if (target < sums[c]) {
+                            found = true;
+                            break;
+                        }
+                        target -= sums[c];
+                    }
+                if (!found)
+                    target = sums[candidate];
+            }
+            int begin = candidate * block, end = begin + min(block, n - begin);
+            int chosen = -1;
+            for (int i = begin; i < end; ++i)
+                if (weights[i] > 0) {
+                    chosen = i;
+                    long double w = divisor == 1 ? weights[i] : weights[i] / divisor;
+                    if (target < w)
+                        break;
+                    target -= w;
+                }
+            if (chosen < 0)
+                throw logic_error("K-means++: empty sampling interval");
+            return chosen;
+        };
+        chosen = greedy_candidate(points, weights, draw, trials, sample_size, stop);
+        if (chosen < 0)
+            return {};
+    }
+    return centers;
+}
+
+// K-means++ で初期の中心を選ぶ。中断時は空の列を返す。
+template <class Point, class Center, class CostFn, class CenterFn, class Stop = NeverStop>
+vector<Center> initialize_kmeans_pp(const vector<Point>& points, int cluster_count, CostFn& cost, CenterFn& center_of,
+                                    uint32_t seed, Stop stop = {}, int trials = 1, int sample_size = 96) {
     using RawCost = remove_cvref_t<invoke_result_t<CostFn&, const Point&, const Center&>>;
     using Weight = conditional_t<is_integral_v<RawCost>, long double, common_type_t<RawCost, double>>;
     check_lloyd_input(points.size(), cluster_count, 1);
-    // 二乗ユークリッド距離の場合は、距離と商を SIMD でまとめて求める
-    // 和は逐次の計算と同じ順に加算する
+    // 二乗ユークリッド距離が指定された場合は D² の更新と重み付き抽出を専用の実装で行う。
     constexpr bool EUCLIDEAN = is_euclidean_squared<CostFn>::value && is_same_v<Center, vector<double>> && is_same_v<Weight, double>;
-    using S = Columns::S;
-    constexpr int BLOCK = 256;
+    if constexpr (EUCLIDEAN && is_mean_center<CenterFn>::value) {
+        if (points[0].size() == 2 && cluster_count >= 64)
+            return seed_2d(points, cluster_count, seed, stop, trials, sample_size);
+    }
+    if constexpr (EUCLIDEAN)
+        return seed_dense(points, cluster_count, center_of, seed, stop, trials, sample_size);
     int n = points.size();
     Random random(seed);
-    vector<unsigned char> selected(n, false);
-    vector<Weight> minimum_cost(n, numeric_limits<Weight>::infinity()), quotient;
-    Columns columns;
-    if constexpr (EUCLIDEAN) {
-        columns.assign(points);
-        minimum_cost.resize(columns.stride, numeric_limits<Weight>::infinity());
-        quotient.resize(columns.stride);
-    }
-    // quotient[i] = minimum_cost[i] / by (from <= i < to)
-    auto divide = [&](int from, int to, Weight by) {
-        if constexpr (EUCLIDEAN) {
-            int i = from;
-            for (; i + S::LANES <= to; i += S::LANES) S::storeu(&quotient[i], S::div(S::loadu(&minimum_cost[i]), S::set1(by)));
-            for (; i < to; ++i) quotient[i] = minimum_cost[i] / by;
-        }
-    };
+    vector<unsigned char> selected(n);
+    vector<Weight> minimum_cost(n, numeric_limits<Weight>::infinity());
     vector<Center> centers;
     centers.reserve(cluster_count);
     int chosen = random.randrange(n);
     selected[chosen] = true;
     centers.emplace_back(center_of(points, span<const int>(&chosen, 1)));
     while ((int)centers.size() < cluster_count) {
+        if (stop()) return {};
         const Center& newest = centers.back();
         // total は未選択の点の minimum_cost / maximum の総和
         // maximum が増加した場合は total に比を掛けて縮小する
         Weight maximum = 0, total = 0;
-        if constexpr (EUCLIDEAN) {
-            // 選択済みの点の値も更新するが、以後は参照しない
-            for (int j = 0; j < columns.stride; j += S::LANES) {
-                const auto value = columns.squared(newest.data(), j);
-                const auto current = S::loadu(&minimum_cost[j]);
-                S::storeu(&minimum_cost[j], S::select(S::lt(value, current), value, current));
-            }
-            for (int begin = 0; begin < n; begin += BLOCK) {
-                const int end = min(n, begin + BLOCK);
-                if (maximum > 0) divide(begin, end, maximum);
-                for (int i = begin; i < end; ++i) {
-                    if (selected[i]) continue;
-                    if (maximum < minimum_cost[i]) {
-                        total = maximum == 0 ? 1 : total * (maximum / minimum_cost[i]) + 1;
-                        maximum = minimum_cost[i];
-                        divide(i + 1, end, maximum);
-                    } else if (maximum > 0) {
-                        total += quotient[i];
-                    }
-                }
-            }
-        } else {
-            for (int i = 0; i < n; ++i) {
-                if (selected[i]) continue;
-                Weight value = (Weight)cost(points[i], newest);
-                if (value < minimum_cost[i]) minimum_cost[i] = value;
-                if (maximum < minimum_cost[i]) {
-                    total = maximum == 0 ? 1 : total * (maximum / minimum_cost[i]) + 1;
-                    maximum = minimum_cost[i];
-                } else if (maximum > 0) {
-                    total += minimum_cost[i] / maximum;
-                }
+
+        for (int i = 0; i < n; ++i) {
+            if (selected[i])
+                continue;
+            Weight value = (Weight)cost(points[i], newest);
+            if (value < minimum_cost[i])
+                minimum_cost[i] = value;
+            if (maximum < minimum_cost[i]) {
+                total = maximum == 0 ? 1 : total * (maximum / minimum_cost[i]) + 1;
+                maximum = minimum_cost[i];
+            } else if (maximum > 0) {
+                total += minimum_cost[i] / maximum;
             }
         }
         if (maximum == 0) {
@@ -311,27 +468,14 @@ vector<Center> initialize_kmeans_pp(const vector<Point>& points, int cluster_cou
             Weight target = (Weight)random_unit(random) * total;
             Weight sum = 0;
             chosen = -1;
-            if constexpr (EUCLIDEAN) {
-                for (int begin = 0; begin < n && chosen == -1; begin += BLOCK) {
-                    const int end = min(n, begin + BLOCK);
-                    divide(begin, end, maximum);
-                    for (int i = begin; i < end; ++i) {
-                        if (selected[i]) continue;
-                        sum += quotient[i];
-                        if (target < sum) {
-                            chosen = i;
-                            break;
-                        }
-                    }
-                }
-            } else {
-                for (int i = 0; i < n; ++i) {
-                    if (selected[i]) continue;
-                    sum += minimum_cost[i] / maximum;
-                    if (target < sum) {
-                        chosen = i;
-                        break;
-                    }
+
+            for (int i = 0; i < n; ++i) {
+                if (selected[i])
+                    continue;
+                sum += minimum_cost[i] / maximum;
+                if (target < sum) {
+                    chosen = i;
+                    break;
                 }
             }
             if (chosen == -1) for (int i = n - 1; i >= 0; --i) if (!selected[i] && minimum_cost[i] > 0) {

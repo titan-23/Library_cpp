@@ -55,6 +55,14 @@ public:
         return members_[cluster];
     }
 
+    /// @brief 指定した組のメンバー用の領域をあらかじめ確保する
+    void reserve_members(int cluster, int capacity) {
+        check_cluster(cluster);
+        if (capacity < 0 || capacity > point_count())
+            throw invalid_argument("ClusteringPartition: invalid capacity");
+        members_[cluster].reserve(capacity);
+    }
+
     /// @brief 点 point を target_cluster へ移動する / O(1)
     void move_point(int point, int target_cluster) {
 #ifdef TITAN_DEBUG
@@ -120,18 +128,37 @@ public:
     }
 
 private:
+    template <class> friend class ClusteringRefiner;
+    // ids は選んだ組の全頂点、destinations は groups 内の番号。採択前に各組自身の領域を確保する。
+    void replace_members(const vector<int>& groups, const vector<int>& ids, const vector<int>& destinations,
+                         const vector<int>& sizes) {
+        for (size_t j = 0; j < groups.size(); ++j)
+            members_[groups[j]].reserve(sizes[j]);
+        for (int c : groups)
+            members_[c].clear();
+        for (size_t j = 0; j < ids.size(); ++j) {
+            int point = ids[j], c = groups[destinations[j]];
+            labels_[point] = c;
+            position_in_cluster_[point] = members_[c].size();
+            members_[c].push_back(point);
+        }
+    }
+
     vector<int> labels_;
     vector<vector<int>> members_;
     vector<int> position_in_cluster_;
 
     static size_t checked_cluster_size(int point_count, int cluster_count) {
-        if (point_count <= 0) throw invalid_argument("ClusteringPartition: point_count must be positive");
-        if (cluster_count <= 0) throw invalid_argument("ClusteringPartition: cluster_count must be positive");
+        if (point_count <= 0)
+            throw invalid_argument("ClusteringPartition: point_count must be positive");
+        if (cluster_count <= 0)
+            throw invalid_argument("ClusteringPartition: cluster_count must be positive");
         return (size_t)cluster_count;
     }
 
     void check_point(int point) const {
-        if (point < 0 || point >= point_count()) throw out_of_range("ClusteringPartition: point is out of range");
+        if (point < 0 || point >= point_count())
+            throw out_of_range("ClusteringPartition: point is out of range");
     }
 
     void check_cluster(int cluster) const {

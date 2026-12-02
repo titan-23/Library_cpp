@@ -76,6 +76,10 @@
 
 巡回順、点から位置への逆引き、巡回路のコストは `TspState` がまとめて管理します。近傍操作では先にコストの差分だけを計算し、採択後に状態へ適用できます。このため、焼きなましで操作の適用を採択後まで遅延させる場合に使用できます。
 
+## クラスタリング
+
+座標を指定点数の組に分ける場合は [4 点を 2 点ずつに分ける最小例](clustering/examples/partition_points.cpp) を参照してください。道路の総延長を短くする場合や、探索中に所属・中心・割当コストを更新する場合の推奨ファイルと使用例は [クラスタリングの選び方](clustering/README.md) にまとめています。
+
 ## グリッド
 
 - `grid/`: Bitboard による盤面処理、鏡で光を反射させる盤面を扱う MirrorGrid、一般的な Grid 実装の設計案があります。選び方と文書一覧は `grid/README.md` を参照してください。
@@ -89,7 +93,6 @@
 - `pruner/hoeffding_pruner.cpp`: 同じ入力で得たスコア差を Hoeffding の不等式で判定します。
 - `pruner/wilcoxon_pruner.cpp`: 同じ入力で得たスコア差を Wilcoxon 符号順位検定で判定します。
 - `pruner/successive_halving_pruner.cpp`: 評価の途中で候補数を段階的に減らします。
-- `clustering/`: K-means、EMA 更新を使用する e-means、個数制約付き K-means、クラスタリング SA、階層型クラスタリングがあります。選び方と文書一覧は `clustering/README.md` を参照してください。
 - `tsp/`: 対称 TSP の状態、近傍、局所探索、誘導局所探索、複数巡回路があります。
 - `normal_distribution.cpp`: 正規分布の確率、密度、逆累積確率などを計算します。
 - `mcmc.cpp`: 線形な正規分布モデルに特化した Gibbs sampler です。
