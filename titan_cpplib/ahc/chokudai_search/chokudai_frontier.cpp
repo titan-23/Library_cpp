@@ -45,8 +45,6 @@ class Frontier {
     // 保留数の上限を適用する場合は逆順のヒープと各候補の位置も保持する
     Heap worst, worst_slots;
     int pending_limit;
-    Score cutoff = INF;
-    size_t next_sample_size = 0, sampled_budget = 0;
 
     size_t bucket(const Hash& key) const {
         // ハッシュ値の上位ビットも線形探査の開始位置に反映する
@@ -169,26 +167,6 @@ public:
         records.emplace_back();
         if (pending_limit && !record_history) worst_slots.push_back(-1);
         push_or_improve(0, INF, 0, node);
-    }
-
-    /// @brief 残りの展開数の上限 budget (> 0) で新規候補が展開される可能性を判定する / 閾値の再計算は平均 O(budget)
-    bool can_expand(Score score, size_t budget, std::vector<int>& sample) requires(!record_history) {
-        const auto& heap = pending;
-        if (!(score < cutoff)) return false;
-        if (budget <= heap.size() / 2 &&
-            (heap.size() >= next_sample_size || budget <= sampled_budget / 2)) {
-            // この世代であと budget 件展開できるとき、標本内のスコアが小さい順に budget 件を選ぶ
-            // 同点では登録順を優先するため、その最大スコア以上の新規候補は残りの巡回で展開されない
-            sample.assign(heap.begin(), heap.begin() + 2 * budget);
-            auto kth = sample.begin() + (budget - 1);
-            std::nth_element(sample.begin(), kth, sample.end(), [&](int a, int b) {
-                return records[a].score < records[b].score;
-            });
-            if (records[*kth].score < cutoff) cutoff = records[*kth].score;
-            sampled_budget = budget;
-            next_sample_size = heap.size() + budget;
-        }
-        return score < cutoff;
     }
 
     /// @brief ハッシュ値に対応するレコード番号を返す / 未登録ならレコードを追加する / 期待償却 O(1)

@@ -11,7 +11,7 @@ using namespace std;
 
 namespace flying_squirrel::chokudai_detail {
 
-/// @brief 世代ごとに未展開の候補を保持し、1 巡回につき各世代でスコアの小さい順に最大 beam_width 個を展開する
+/// @brief 各巡回で各世代の最良の親を 1 個展開し、子のうち上位 beam_width 件までを保留する
 template<typename ScoreType, typename HashType, class Action, class State, ScoreType INF,
          bool variable_turn, bool record_history>
 class Search {
@@ -42,8 +42,6 @@ class Search {
     vector<unique_ptr<Generation>> generations;
     titan23::WordsizeTreeSet active_turns;
     vector<ScoreType> thresholds;
-    vector<int> sample;
-    size_t expansion_budget = 0;
     vector<Action> actions;
     vector<HistoryNode<ScoreType, HashType>> history;
     vector<TurnSnapshot> snapshots;
@@ -144,9 +142,6 @@ class Search {
             discard(hid);
             return;
         }
-        if constexpr (!record_history) {
-            if (expansion_budget && !gen.can_expand(score, expansion_budget, sample)) return;
-        }
         int index = gen.find_or_insert(hash);
         if (!(score < gen.best_score(index))) {
             discard(hid);
@@ -246,10 +241,6 @@ class Search {
         }
 
         int hid = record(state, action, turn, score, hash, 0);
-        if (!child_limit) {
-            enqueue(action, turn, score, hash, hid);
-            return;
-        }
         // 到達世代のキューに登録できない子を親の上位 K 件から除外する
         const auto& gen = generations[turn];
         if (!(score < child_cutoff) ||
@@ -286,16 +277,14 @@ class Search {
                 submit(action);
             }
         }
-        if (child_limit) {
-            if (children.size() == 1) {
-                const Child& child = children.front();
-                enqueue(child.action, child.turn, child.score, child.hash, child.history_id);
-                children.clear();
-            } else if (!children.empty()) {
-                select_children(true);
-            }
-            child_cutoff = INF;
+        if (children.size() == 1) {
+            const Child& child = children.front();
+            enqueue(child.action, child.turn, child.score, child.hash, child.history_id);
+            children.clear();
+        } else if (!children.empty()) {
+            select_children(true);
         }
+        child_cutoff = INF;
     }
 
     void init(const BeamParam& param) {
@@ -305,7 +294,6 @@ class Search {
         best_partial_turn = turns_done = 0;
         best_finished = best_full = best_partial = {};
         timed_out = false;
-        expansion_budget = 0;
         next_order = 1;
         nodes = make_unique<Pool>();
         live_nodes = 1;
@@ -348,7 +336,7 @@ class Search {
             return {{}, INF, 0, 0.0, BeamStatus::InvalidParameter, nullptr};
         }
         pending_limit = limit;
-        child_limit = per_expand;
+        child_limit = per_expand > 0 ? min(param.beam_width, per_expand) : param.beam_width;
         init(param);
         State state;
         state.init();
@@ -363,28 +351,16 @@ class Search {
                 status = BeamStatus::SweepLimitReached;
                 break;
             }
-            if constexpr (!record_history) {
-                if (max_sweeps >= 0 && !child_limit) {
-                    // 子は現在より後の世代に到達するため、残りの展開数には今回の巡回も含める
-                    long long remaining = max_sweeps - sweeps;
-                    int width = param.beam_width;
-                    expansion_budget = remaining > INT_MAX / width ? INT_MAX : remaining * width;
-                }
-            }
             ++sweeps;
             int turn = active_turns.ge(0);
             while (turn != -1) {
                 Generation& gen = *generations[turn];
                 double before = elapsed();
-                int expanded = 0;
-                while (expanded < param.beam_width && !gen.empty()) {
-                    if (expired()) break;
-                    move_to(state, gen.pop());
-                    expand(state, turn);
-                    ++expanded;
-                }
+                if (expired()) break;
+                move_to(state, gen.pop());
+                expand(state, turn);
                 if (gen.empty()) active_turns.remove(turn);
-                timestamp(param, expanded, elapsed() - before);
+                timestamp(param, 1, elapsed() - before);
                 if constexpr (record_history) {
                     snapshots.push_back({turn, gen.history_ids()});
                 }
@@ -433,7 +409,7 @@ class Search {
     }
 
 public:
-    /// @brief BeamParam で探索して BeamResult を返す / 巡回数と途中候補の件数は無制限
+    /// @brief 各親から上位 beam_width 件の子を選ぶ / 巡回数と世代ごとの保留数は無制限
     template<bool materialize_final_state=true>
     Result search(BeamParam& param, bool verbose=false, const string& history_file="") {
         return run<materialize_final_state>(param, -1, 0, 0, verbose, history_file);
