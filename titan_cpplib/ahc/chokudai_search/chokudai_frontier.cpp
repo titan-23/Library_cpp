@@ -19,7 +19,7 @@ class Frontier {
         Node* node = nullptr;
         uint64_t order = 0;
         Score score = INF;
-        int slot = -1;  // 未展開候補のヒープ内の位置 / 展開後も score を保持する
+        int slot = -1;  // ヒープ内の位置を記録する / ヒープにない場合は -1
     };
     static bool precedes(const Score& a, uint64_t order_a, const Score& b, uint64_t order_b) {
         if (a < b) return true;
@@ -39,10 +39,10 @@ class Frontier {
     [[no_unique_address]] std::equal_to<Hash> equal;
     std::vector<Record> records;
     std::vector<int> buckets;
-    // 履歴を記録する場合は順序付き集合で未展開候補を保持し、巡回ごとに展開順で出力する
+    // 履歴を記録する場合は展開順に未展開の候補を列挙できるように順序付き集合を使用する
     using Heap = std::vector<int>;
     std::conditional_t<record_history, std::set<HistoryEntry>, Heap> pending;
-    // 保留数の上限を適用する場合は逆順のヒープと各候補の位置も保持する
+    // 保留数に上限のあるヒープでは除外する候補を最大ヒープで管理し、各候補の位置も記録する
     Heap worst, worst_slots;
     int pending_limit;
 
@@ -115,7 +115,7 @@ class Frontier {
             slot = (int)heap.size();
             heap.push_back(id);
         } else if constexpr (worst_first) {
-            // スコアが改善した候補は最大ヒープの下方へ移動することがある
+            // スコアが小さくなった候補の位置を最大ヒープの葉の方向に調整する
             sift_down<true>(heap, slot, id);
             return;
         }
@@ -188,23 +188,23 @@ public:
         return id;
     }
 
-    /// @brief 指定したハッシュ値の最良スコアを返す / 未登録なら追加せず INF を返す / 期待 O(1)
+    /// @brief 指定したハッシュ値の最良スコアを返す / 未登録なら INF / 期待 O(1)
     Score best_score_for(const Hash& key) const {
         if (buckets.empty()) return INF;
         int id = buckets[locate(key)];
         return id == -1 ? INF : records[id].score;
     }
 
-    /// @brief 指定したレコードに記録した最良スコアを返す / O(1)
+    /// @brief 指定したレコードの最良スコアを返す / O(1)
     Score best_score(int id) const { return records[id].score; }
 
-    /// @brief 指定したレコードの未展開候補を返す / 候補がなければ nullptr を返す / O(1)
+    /// @brief 指定したレコードの未展開候補を返す / 候補がなければ nullptr / O(1)
     Node* pending_node(int id) const { return records[id].node; }
 
     /// @brief 未展開候補がなければ true を返す / O(1)
     bool empty() const { return pending.empty(); }
 
-    /// @brief 候補を登録または更新し、保留数の上限により除外したノードを返す / 除外しなければ nullptr / O(log N)
+    /// @brief 候補を追加または更新し、上限を維持するために除外したノードを返す / 除外したノードがなければ nullptr / O(log N)
     Node* push_or_improve(int id, Score score, uint64_t order, Node* node) {
         Record& r = records[id];
         Node* dropped = nullptr;
@@ -225,7 +225,7 @@ public:
         return dropped;
     }
 
-    /// @brief 最良の未展開候補を取り出す / O(log N)
+    /// @brief スコアが最小の未展開候補を取り出す / O(log N)
     Node* pop() {
         if constexpr (record_history) return remove_pending(pending.begin()->id);
         else return remove_pending(pending.front());

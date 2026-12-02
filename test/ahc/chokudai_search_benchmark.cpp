@@ -20,7 +20,8 @@ struct WindowBest {
     int turn = 0;
     bool finished = false;
 
-    /// @brief 完成解を優先し、未完成なら最深世代で最小の評価値を記録する
+    /// @brief 完成解の最小スコアを記録する
+    /// 完成解がなければ到達した最大の世代での最小スコアを記録する
     void observe(ScoreType value, int generation, bool goal) {
         const pair rank{goal, goal ? 0 : generation};
         const pair best_rank{finished, finished ? 0 : turn};
@@ -77,7 +78,8 @@ using Chokudai = flying_squirrel::ChokudaiSearch<ScoreType, HashType, Action, Co
 #endif
 using Beam = flying_squirrel::BeamSearchWithTree<ScoreType, HashType, Action, CountedState, INF>;
 
-// Linux のプロセスのピーク RSS [KiB] を返す / 試行ごとの比較には別々のプロセスを使用する
+// Linux で現在のプロセスのピーク RSS [KiB] を返す
+// 試行ごとに計測する場合はプロセスを毎回起動する
 long peak_rss_kib() {
     ifstream status("/proc/self/status");
     string name;

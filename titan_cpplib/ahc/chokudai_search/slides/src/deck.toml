@@ -2,7 +2,7 @@ format = "html"
 theme = "theme.toml"
 
 [metadata]
-title = "探索木で見る Chokudai Search"
+title = "Chokudai Search の巡回と枝刈り"
 language = "ja"
 author = ""
 last_modified_by = ""

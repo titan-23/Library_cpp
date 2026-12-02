@@ -1,12 +1,11 @@
-"""世代ごとのキューと探索木から Chokudai Search の巡回を図示する"""
+"""Chokudai Search の各巡回で展開するノードとキューに残る候補を図示する"""
 
 from html import escape
 
 from slidekit.html import Document, html
 
 
-# 縦位置は親ごとに兄弟をまとめるための図中の座標
-# ノード名: (親, スコア, 世代, 縦位置)
+# 各ノードに親・スコア・世代・図中の縦座標を指定する
 NODES = {
     "S": (None, 0, 0, 194),
     "A": ("S", 2, 1, 106),
@@ -44,7 +43,7 @@ def labels(names):
 
 
 def sweeps(width, count):
-    """各巡回の表示に必要な展開前のキューと巡回後の状態を求める"""
+    """巡回ごとに各ノードの状態、世代 2 の展開前のキュー、最良の完成解を返す"""
     queues = [["S"], [], []]
     states = {"S": ("pending", "保留")}
     finished = []
@@ -68,7 +67,6 @@ def sweeps(width, count):
             states[goal] = ("goal", "完成解")
         best = ranked(finished)[0]
         states[best] = ("best", "最良の解")
-        # 最後に訪れた世代 2 の展開前のキューを表示する
         yield states.copy(), order, best
 
 
@@ -128,31 +126,31 @@ def build(context):
 
     # chokudai_search_base.cpp の run と accept
     slide = doc.section(id="first-sweep", title="1 巡目の展開と保留")
-    paragraph(slide, "principle", "世代を番号順に巡回し、各世代のキューからスコアが最小の親を 1 個取り出して展開する")
-    paragraph(slide, "width", "この実装では <code>beam_width = 2</code> とすると、親ごとにスコアの小さい子を最大 2 個キューに追加する")
+    paragraph(slide, "principle", "世代番号の小さい順にキューを巡回し、各世代でスコアが最小の親を 1 個展開する")
+    paragraph(slide, "width", "<code>beam_width = 2</code> のときは親ごとにスコアの小さい順に最大 2 件の途中候補をキューに追加する")
     states, order, best = first
-    slide.add(tree("first-tree", "根 S の子 A と B を追加し、A を展開する。A の子 D と E を追加し、D を展開して完成解 U を得る。"
-                   "B と E は次の巡回に残り、親の上位 2 件に入らなかった C と F は除外される。", positions, states, best))
-    paragraph(slide, "first-queue", f"<strong>世代 2 の展開前</strong>{labels(order)}", "queue")
-    paragraph(slide, "first-result", "毎世代型の 1 巡目は貪欲探索と同じ経路 S → A → D → U をたどり、B と E を次の巡回に残す", "finding")
+    slide.add(tree("first-tree", "根 S の子 A, B のうち A を展開し、その子 D, E のうち D を展開して完成解 U を得る。"
+                   "B と E は保留する。C と F はそれぞれの親でスコアが 3 位のため除外する。", positions, states, best))
+    paragraph(slide, "first-queue", f"<strong>展開前の世代 2 のキュー</strong>{labels(order)}", "queue")
+    paragraph(slide, "first-result", "1 巡目は貪欲探索と同じ経路 S → A → D → U をたどり、B と E を次の巡回まで保留する", "finding")
 
     slide = doc.section(id="next-sweep", title="2 巡目の候補選択と解の改善")
-    paragraph(slide, "resume", "世代 1 に保留した B を展開し、子 G (4) と H (5) を世代 2 のキューに追加する")
-    paragraph(slide, "mixed", "世代 2 では以前から保留している E (8) も含めて比較し、スコアが最小の G だけを展開する")
+    paragraph(slide, "resume", "1 巡目に保留した B を世代 1 で展開し、その子 G (4) と H (5) を世代 2 に追加する")
+    paragraph(slide, "mixed", "世代 2 では保留中の E (8) と新しい候補 G (4), H (5) のうちスコアが最小の G を展開する")
     states, order, best = second
     slide.add(tree("second-tree", "B の子 G と H を世代 2 に追加する。G を展開して完成解 V を得る。"
-                   "次の巡回には H と E が残る。", positions, states, best))
-    paragraph(slide, "second-queue", f"<strong>世代 2 の展開前</strong>{labels(order)}", "queue")
-    paragraph(slide, "beam", "同じ木で幅 2 のビームサーチを実行すると、世代 1 の A と B を両方展開してから世代 2 の候補を選ぶ")
-    paragraph(slide, "improvement", "B を次の巡回に残したことで完成解 V が得られ、最良スコアは U の 9 から V の 8 に改善する", "finding")
+                   "H と E は次の巡回で展開する候補として残る。", positions, states, best))
+    paragraph(slide, "second-queue", f"<strong>展開前の世代 2 のキュー</strong>{labels(order)}", "queue")
+    paragraph(slide, "beam", "幅 2 のビームサーチでは世代 1 の A と B を展開してから世代 2 の候補を選ぶ")
+    paragraph(slide, "improvement", "2 巡目に B → G → V を探索し、完成解の最良スコアが 9 から 8 に改善する", "finding")
 
     # chokudai_search_base.cpp の accept と子候補の選択、chokudai_frontier.cpp の世代別キュー
-    slide = doc.section(id="pruning", title="親ごとの枝刈りと世代ごとの枝刈り")
-    paragraph(slide, "cap-intro", "親から追加する子と世代に保留する候補に、それぞれ 2 件の上限を設定する")
+    slide = doc.section(id="pruning", title="親ごと・世代ごとの枝刈り")
+    paragraph(slide, "cap-intro", "親から追加する途中候補は最大 2 件とし、各世代で保留する候補も 2 件までとする")
     slide.add(html(
         '<ul class="cap-defs" id="cap-definitions">'
-        '<li><strong>親ごとの上限 K</strong> (<code>beam_width</code>) は 1 回の展開でキューに渡す子の総数を制限する</li>'
-        '<li><strong>世代ごとの上限 M</strong> (<code>max_pending_per_turn</code>) は各世代で同時に保留する候補の数を制限する</li>'
+        '<li><strong>親ごとの上限 K</strong> (<code>beam_width</code>) は 1 回の展開でキューに追加する途中候補の総数を制限する</li>'
+        '<li><strong>世代ごとの上限 M</strong> (<code>max_pending_per_turn</code>) は各キューの保留数を制限する (既定は無制限)</li>'
         '</ul>'
     ))
     queues = {}
@@ -167,25 +165,25 @@ def build(context):
         values = [parent, labels(candidates), labels(selected), f"世代 {turn}　{labels(queues[turn])}"]
         rows.append("<tr>" + "".join(f"<td>{v}</td>" for v in values) + "</tr>")
     slide.add(html(
-        '<div id="cap-table" class="table-wrap"><table><thead><tr><th>展開した親</th><th>子のスコア</th>'
+        '<div id="cap-table" class="table-wrap"><table><thead><tr><th>展開した親</th><th>生成した子とスコア</th>'
         '<th>追加する子 (上限 2 件)</th><th>追加後のキュー (上限 2 件)</th></tr></thead><tbody>'
         + "".join(rows) + "</tbody></table></div>"
     ))
-    paragraph(slide, "queue-change", "1 巡目に D を展開すると E が残り、2 巡目に B の子を追加すると E の順位は世代 2 で 3 位になる")
-    paragraph(slide, "cap-default", "世代の保留数は既定で無制限とし、完成解と最大世代に到達した候補はどちらの件数制限からも除く")
-    paragraph(slide, "cap-loss", "F は親 A の上位 2 件に入らず、E は世代 2 の保留数が上限を超えた時点で除外される", "finding")
+    paragraph(slide, "queue-change", "1 巡目に D を展開した後の世代 2 のキューには E (8) が残る")
+    paragraph(slide, "cap-default", "完成解と最大世代の候補は最良スコアと直接比較するため、どちらの上限にも含めない")
+    paragraph(slide, "cap-loss", "F (12) は親 A の子の中で 3 位、E (8) は G, H の追加後に世代 2 で 3 位となり、それぞれ除外される", "finding")
 
     # chokudai_search_base.cpp の accept (action.target_turn) と move_to
     slide = doc.section(id="target-turn", title="到達世代の指定と State の差分更新")
-    paragraph(slide, "target", "毎世代型は 1 回の操作で次の世代に進み、ターン指定型は操作ごとに <code>target_turn</code> で到達世代を指定する")
-    paragraph(slide, "jump-input", "同じ木で A と B の子の到達世代を変更し、親ごとの上限を 2、最大世代を 6 とする")
+    paragraph(slide, "target", "毎世代型は操作ごとに 1 世代進み、ターン指定型は <code>target_turn</code> で指定した世代に進む")
+    paragraph(slide, "jump-input", "図では親ごとの上限を 2 件、最大世代を 6 とし、A と B の子に異なる到達世代を指定する")
     jumps = {"S": (0, 192), "A": (1, 107), "B": (1, 246), "C": (1, 345),
              "D": (2, 58), "E": (4, 105), "F": (5, 177), "G": (3, 225), "H": (4, 295)}
     states = {n: ("excluded", "除外") if n in {"C", "F"} else ("", "") for n in jumps}
-    slide.add(tree("jump-tree", "世代 1 の A の子は D が世代 2、E が世代 4、F が世代 5。"
-                   "B の子は G が世代 3、H が世代 4。C と F は親ごとの上限で除外される。",
+    slide.add(tree("jump-tree", "A の子 D, E, F はそれぞれ世代 2, 4, 5 に到達する。"
+                   "B の子 G, H はそれぞれ世代 3, 4 に到達する。親ごとの上限により C と F を除外する。",
                    jumps, states))
-    paragraph(slide, "jump-cap", "根から 2 操作で到達する D, E, F は世代が異なるが、親 A の上限は合計 2 件なので D と E を採用する")
-    paragraph(slide, "move", "<strong>D から G への移動</strong>D → A → S で <code>rollback</code> を 2 回、S → B → G で <code>apply_op</code> を 2 回実行する", "step")
-    paragraph(slide, "state", "現在の候補と移動先の最近共通祖先 (LCA) を経由し、探索中の 1 個の State を更新する", "finding")
+    paragraph(slide, "jump-cap", "親 A の上限は全世代で合計 2 件なので、D (3), E (8), F (12) から D と E を選ぶ")
+    paragraph(slide, "move", "<strong>D から G への移動</strong><code>rollback</code> で D → A → S と戻り、<code>apply_op</code> で S → B → G と進む", "step")
+    paragraph(slide, "state", "最近共通祖先 (LCA) の S まで操作を取り消し、S から移動先までの操作を同じ <code>State</code> に適用する", "finding")
     return doc

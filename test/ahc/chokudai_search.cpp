@@ -132,7 +132,7 @@ struct StateBase {
     string get_state_info() const { return "{\"node\":" + std::to_string(node) + "}"; }
 };
 
-// Mode 0: fixed-depth callbacks, mode 1: the legacy vector API, mode 2: jumping turns.
+// mode が 0 なら毎世代型のコールバック、1 なら毎世代型の vector 形式、2 ならターン指定型を使用する
 template<int mode>
 struct State : StateBase {
     template<class Submit>
@@ -207,8 +207,7 @@ struct Expected {
     vector<int> expanded;
 };
 
-// Deliberately use full paths and a linear scan over a flat list. The oracle has no
-// search tree, state rollback, per-generation heap, or implementation helpers.
+// 参照実装では候補ごとに根からの経路を保持し、候補のリストを線形探索して次の親を選ぶ
 Expected oracle(const Scenario &scenario) {
     struct Candidate {
         int node, turn, score;
@@ -322,7 +321,7 @@ void check(const Scenario &scenario, Search<mode, StateType, history> &search,
     runtime = &local;
     flying_squirrel::ChokudaiParam param(scenario.max_turn, scenario.width, scenario.time_limit);
     param.max_sweeps = scenario.sweeps;
-    // These BeamParam knobs must not merge hashes across generations or prune queues.
+    // ビームサーチ用の設定を変更しても世代ごとの重複判定と候補の保留には影響しないことを確認する
     param.clear_hash_every_turn = false;
     param.hash_window_turns = 1;
     param.is_adjusting = true;
@@ -374,7 +373,7 @@ vector<Scenario> examples() {
     b = dedup.add(0, 1, 1);
     int x = dedup.add(a, 2, 20, false, 7);
     int y = dedup.add(b, 2, 10, false, 7);
-    dedup.add(b, 2, 10, false, 7); // Equal and worse candidates must not reopen it again.
+    dedup.add(b, 2, 10, false, 7); // スコアが改善しない候補は再展開しない
     dedup.add(b, 2, 30, false, 7);
     dedup.add(x, 3, 100, true);
     dedup.add(y, 3, -100, true);
@@ -480,8 +479,8 @@ Scenario random_scenario(mt19937 &random, int id, bool jumps) {
                 if (scenario.turns[existing] == target) joinable.push_back(existing);
             }
             if (!joinable.empty() && random() % 3 == 0) {
-                // Multiple paths can converge on one actual State, including paths
-                // with different operation counts in the jumping-turn variant.
+                // 異なる経路で同じ状態に到達する場合を生成する
+                // ターン指定型では経路ごとに操作数が異なる場合もある
                 int to = joinable[random() % joinable.size()];
                 for (const Edge &incoming : scenario.edges) {
                     if (incoming.to == to) {
@@ -507,7 +506,7 @@ int main(int argc, char **argv) {
         Search<0> fixed;
         Search<1> legacy;
         Search<2> jumps;
-        // All calls deliberately reuse the same engine objects.
+        // 同じ探索オブジェクトを再利用して複数の入力を処理する
         vector<Scenario> cases = examples();
         for (const Scenario &scenario : cases) {
             check<0>(scenario, fixed);
@@ -552,7 +551,7 @@ int main(int argc, char **argv) {
                                 Action, State<0>, INF>>);
         static_assert(is_same_v<Search<2>, flying_squirrel::ChokudaiSearchWithTreeTurn<int, uint64_t,
                                 Action, State<2>, INF>>);
-        // The base BeamParam overload remains usable without Chokudai-specific knobs.
+        // BeamParam を直接渡す形式でも探索できることを確認する
         Runtime local{&cases.front(), 0, 0, 0, {}};
         runtime = &local;
         flying_squirrel::BeamParam base(5, 1, -1);

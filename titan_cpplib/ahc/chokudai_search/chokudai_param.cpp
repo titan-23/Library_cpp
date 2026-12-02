@@ -4,17 +4,17 @@
 
 namespace flying_squirrel {
 
-/// @brief BeamParam に巡回数と途中候補数の上限を追加する
-/// @note 各巡回で各世代から親を 1 個取り出し、その親の途中候補をスコア順に最大 beam_width 件追加する
+/// @brief 巡回数と途中候補の件数に上限を指定できる Chokudai Search の設定
+/// @note 1 巡につき各世代で親を 1 個展開し、スコアの小さい順に最大 beam_width 件の途中候補を追加する
 /// @note time_limit は制限時間 [ms] / 負の値は無制限
 /// @note ビーム幅の動的な調整とハッシュの破棄に関する設定は使用しない
 struct ChokudaiParam : BeamParam {
     using BeamParam::BeamParam;
-    /// @brief 世代を昇順にたどる巡回数の上限 / -1 は無制限、0 なら根も展開しない
+    /// @brief 巡回数の上限 / -1 は無制限、0 なら根を展開する前に終了する
     long long max_sweeps = -1;
-    /// @brief 各世代で同時に保留する途中候補数の上限 / 0 は無制限、正の値ならスコアの小さい候補を優先する
+    /// @brief 各世代のキューで同時に保留する途中候補の上限 / 0 は無制限
     int max_pending_per_turn = 0;
-    /// @brief 親ごとの追加上限をさらに制限する / 0 なら beam_width、正なら両者の小さい方を適用する
+    /// @brief 親ごとに追加する途中候補の上限 / 0 なら beam_width、正の値なら beam_width と指定値の小さい方を使用する
     int max_children_per_expand = 0;
 };
 

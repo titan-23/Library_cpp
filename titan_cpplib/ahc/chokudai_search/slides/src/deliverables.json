@@ -1,14 +1,14 @@
 {
   "artifacts": {
-    "../chokudai_search.pdf": "0cf13edf439c9585408bfc6ce334a49dba3e6d08f7495be10abd836486f98e45",
+    "../chokudai_search.pdf": "6818790cf13c690f6c2d2d98564e4b4a4cb6cee23fb95b13b826879e81489d46",
     "../html/assets/db2d53ea6812ab009b388b18.css": "37547c214a050323d361648251f5f7fb05d2c0b37215c4629581e02cfb9c8d4e",
     "../html/assets/slidekit.css": "939770f393548e534cb3b2fe9d460221680e433a971b20d9923fb39261179280",
-    "../html/index.html": "311a3dc91ea421d38629f2110eb37011eda83024144619fc5571326bcc26734a"
+    "../html/index.html": "0699d9a3e29706abe206e795b34ca836a249054198102b5373f245732fd9279b"
   },
-  "exported_at": "2026-12-02T18:07:08.113502+00:00",
+  "exported_at": "2026-12-02T23:29:55.870795+00:00",
   "final_check": {
-    "checked_at": "2026-12-02T18:07:08.108566+00:00",
-    "sha256": "dc27de871bc93c1f868a1b29356794864644f5e8c8b65fdff718f57e9439909e",
+    "checked_at": "2026-12-02T23:29:55.868049+00:00",
+    "sha256": "9feadb7dd149f00452a90c19bb1c400d4e27069c36e1a662f0de85d612fe93e5",
     "summary": {
       "errors": 0,
       "reviewers": [
@@ -28,10 +28,10 @@
       }
     }
   },
-  "manifest_hash": "8e56a3fc01328102098ccee5cf118d8eb325468c269c1ce5b95d80106abb0175",
+  "manifest_hash": "c2a13297dda2f916a35f38fd25369a2af906974c393470b68792181cf6301f78",
   "project": "deck.toml",
-  "review_hash": "324d3a5d5971d04c0c856df3b90f4fa090dbe83a7cbf56d809d182edaf37b76c",
-  "run": "out/runs/0005",
-  "run_id": "0005",
+  "review_hash": "d417d2b81e0cdb671b7d88d952aebbc4f391bd43e62988fc8807429837e16d90",
+  "run": "out/runs/0008",
+  "run_id": "0008",
   "schema_version": 2
 }

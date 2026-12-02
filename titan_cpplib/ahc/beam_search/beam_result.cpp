@@ -14,8 +14,9 @@ enum class BeamStatus {
     MaxTurnReached,
     NoCandidates,
     InvalidParameter,
-    TimeLimitReached,  // Chokudai Search で完成解も最大世代の経路も得られず、制限時間に達した
-    SweepLimitReached, // Chokudai Search で完成解も最大世代の経路も得られず、巡回数の上限に達した
+    // Chokudai Search で完成解も最大世代に到達した候補もない場合の停止理由
+    TimeLimitReached,  // 制限時間に達した
+    SweepLimitReached, // 巡回数の上限に達した
 };
 
 /// @brief ビームサーチの実行結果

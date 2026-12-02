@@ -33,13 +33,13 @@
 
 ## Chokudai Search
 
-各巡回で世代を番号順にたどり、未展開の候補がある世代から最良の親を 1 個ずつ展開します。`beam_width` は親からキューに追加する子の総数の上限です。世代全体で同時に保留する件数は `max_pending_per_turn` で指定します。完成解を得た後も探索を続け、終了時点で最良の完成解があればその経路を返します。
+各巡回では世代番号の小さい順にキューを訪れ、候補のある世代でスコアが最小の親を 1 個展開します。`beam_width` は親ごとにキューへ追加する途中候補の上限です。`max_pending_per_turn` は各世代で同時に保留する候補の上限です。完成解を得た後も探索を続け、終了時にスコアが最小の完成解があればその経路を返します。
 
-- [毎世代型](chokudai_search/chokudai_search.cpp) の `ChokudaiSearch` は 1 回の操作で次の世代に進みます。
-- [ターン指定型](chokudai_search/chokudai_search_turn.cpp) の `ChokudaiSearchTurn` は操作ごとに `Action::target_turn` で到達世代を指定します。
-- [探索設定](chokudai_search/chokudai_param.cpp) の `ChokudaiParam` は `BeamParam` を継承し、巡回数の上限 `max_sweeps` や世代ごとの保留数を指定できます。
+- 毎世代型の `ChokudaiSearch` は 1 回の操作で次の世代に進みます。[毎世代型の実装](chokudai_search/chokudai_search.cpp)
+- ターン指定型の `ChokudaiSearchTurn` は操作ごとに `Action::target_turn` で到達世代を指定します。[ターン指定型の実装](chokudai_search/chokudai_search_turn.cpp)
+- `ChokudaiParam` は `BeamParam` を継承し、巡回数の上限 `max_sweeps` や世代ごとの保留数の上限を指定できます。[探索設定](chokudai_search/chokudai_param.cpp)
 
-両方の型を同時にインクルードできます。ビームサーチで定義した `Action` と `State`、設定 `BeamParam`、結果型 `BeamResult` は対応する型で再利用できます。問題固有の実装は各型のテンプレートを参照してください。[毎世代型の State](chokudai_search/chokudai_search_state.cpp)・[ターン指定型の State](chokudai_search/chokudai_search_state_turn.cpp)
+両方の型を同じプログラムで使用できます。各型は対応するビームサーチの `Action` と `State` をそのまま使用でき、探索設定 `BeamParam` と結果型 `BeamResult` も共通です。[毎世代型の State の実装例](chokudai_search/chokudai_search_state.cpp)・[ターン指定型の State の実装例](chokudai_search/chokudai_search_state_turn.cpp)
 
 呼び出し例・設定・計算量・メモリ使用量は利用ガイドに、巡回と枝刈りの図解はスライドにあります。[利用ガイド](chokudai_search/how_to_use_chokudai_search.md)・[HTML スライド](chokudai_search/slides/html/index.html)
 

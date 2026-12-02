@@ -11,7 +11,7 @@ using namespace std;
 
 namespace flying_squirrel::chokudai_detail {
 
-/// @brief 各巡回で各世代の最良の親を 1 個展開し、子のうち上位 beam_width 件までを保留する
+/// @brief 1 巡につき各世代でスコアが最小の親を 1 個展開し、親ごとに最大 beam_width 件の途中候補を保留する
 template<typename ScoreType, typename HashType, class Action, class State, ScoreType INF,
          bool variable_turn, bool record_history>
 class Search {
@@ -32,7 +32,7 @@ class Search {
         ScoreType score = INF;
     };
     using Generation = Frontier<HashType, ScoreType, Node, INF, record_history>;
-    // 約 32 KiB のブロック単位で確保し、submit 中も Action と親ノードのアドレスを維持する
+    // ノードを約 32 KiB のブロック単位で確保し、submit の実行中も親ノードとその Action のアドレスを維持する
     static constexpr unsigned block_bits = std::bit_width(std::max(size_t(1), 32768 / sizeof(Node))) - 1;
     using Pool = titan23::detail::WBNodePool<Node, block_bits>;
     unique_ptr<Pool> nodes;
@@ -99,7 +99,8 @@ class Search {
         }
     }
 
-    // 移動先の参照を引き継ぎ、現在のノードと移動先の最近共通祖先まで戻って経路を更新する
+    // 最近共通祖先まで操作を取り消し、そこから移動先までの操作を順に適用する
+    // キューから取り出した移動先の参照は current が引き継ぐ
     void move_to(State& state, Node* target) {
         int depth = current->depth;
         Node* to = target;
@@ -135,7 +136,7 @@ class Search {
         if constexpr (record_history) history[hid].status = 1;
     }
 
-    // 途中候補を到達世代のキューに登録する / 同じ親の子も 1 件ずつ登録時のキューと比較する
+    // 途中候補を 1 件ずつ到達世代のキューと比較するため、同じ親から先に登録した子も比較対象になる
     void enqueue(const Action& action, int turn, ScoreType score, const HashType& hash, int hid) {
         Generation& gen = generation(turn);
         if (gen.outside_limit(score)) {
@@ -166,7 +167,8 @@ class Search {
         }
     }
 
-    // 最大 2K 件の子を到達世代とハッシュ値の組でまとめ、スコア順に上位 K 件を選ぶ / 同点では列挙順を優先する
+    // 親ごとの上限を K とし、最大 2K 件の子から到達世代とハッシュ値が重複する候補を除く
+    // スコアの小さい順に最大 K 件を選び、同点なら先に列挙した子を優先する
     void select_children(bool flush) {
         const size_t n = children.size(), k = size_t(child_limit);
         const size_t capacity = std::bit_ceil(2 * n);
@@ -202,7 +204,8 @@ class Search {
                 for (auto it = kth + 1; it != child_order.end(); ++it) keep_child[*it] = 0;
             }
         }
-        // 同点の登録順を保つため、選んだ子を元の列挙順に処理する / 列挙中は次の選択まで保持する
+        // 同点の候補は先に列挙した順に登録する
+        // 列挙が続く場合は選んだ子を次の選択まで保持する
         for (size_t i = 0; i < n; ++i) {
             Child& child = children[i];
             if (!keep_child[i]) discard(child.history_id);
@@ -227,8 +230,7 @@ class Search {
         }
         turns_done = max(turns_done, turn);
 
-        // 完成解と最大世代の候補は別々に最良スコアを更新し、探索を続ける
-        // 途中候補との重複判定は省略する
+        // 完成解と最大世代の候補はそれぞれの最良スコアと直接比較する
         if (finished || turn == max_turn) {
             Best& best = finished ? best_finished : best_full;
             bool improves = score < best.score;
@@ -315,8 +317,7 @@ class Search {
         active_turns.add(0);
     }
 
-    // 巡回を繰り返した際のオーバーフローを防ぐため、int 型の集計値は最大値で飽和させる
-    // 集計値は探索順や展開数の決定には使用しない
+    // オーバーフローを防ぐため int 型の集計値を型の最大値で飽和させる
     void timestamp(BeamParam& param, int expanded, double duration) const {
         auto add = [](int value, size_t delta) {
             return (int)min<long long>(numeric_limits<int>::max(), (long long)value + (long long)delta);
@@ -409,13 +410,13 @@ class Search {
     }
 
 public:
-    /// @brief 各親から上位 beam_width 件の子を選ぶ / 巡回数と世代ごとの保留数は無制限
+    /// @brief 各親からスコアの小さい順に最大 beam_width 件の途中候補を選ぶ / 巡回数と世代ごとの保留数は無制限
     template<bool materialize_final_state=true>
     Result search(BeamParam& param, bool verbose=false, const string& history_file="") {
         return run<materialize_final_state>(param, -1, 0, 0, verbose, history_file);
     }
 
-    /// @brief 巡回数・親ごとの子の数・世代ごとの保留数に ChokudaiParam の上限を適用して探索する
+    /// @brief ChokudaiParam で巡回数・親から追加する途中候補の数・世代ごとの保留数を制限して探索する
     template<bool materialize_final_state=true>
     Result search(ChokudaiParam& param, bool verbose=false, const string& history_file="") {
         return run<materialize_final_state>(param, param.max_sweeps, param.max_pending_per_turn,
